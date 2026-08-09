@@ -1,0 +1,151 @@
+# FPL Assistant — Architecture Spec
+
+An agentic chatbot for Fantasy Premier League: RAG-grounded strategy Q&A, live squad/transfer advice via tool-calling, and a draft-recommendation engine for snake drafts.
+
+## Goals
+
+- Demonstrate: LLM API integration, RAG, tool-calling agents, and basic evaluation
+- Portfolio project for transitioning from senior Rails/JS engineer to AI engineer
+- Personally useful: help manage a real FPL team and prep for a draft league
+
+## System overview
+
+```
+Chat interface
+      |
+Agent orchestrator (Claude + tool calling)
+      |                    |
+Vector store (RAG)    FPL API tools
+strategy & rules      live squad, fixtures, stats
+      |                    |
+      +--------------------+
+               |
+      Response to user
+      (grounded, cited answer)
+```
+
+## Components
+
+### 1. Chat interface
+Simplest layer. Start with a CLI or notebook; add a basic web frontend later once the backend logic works. Don't over-invest here early.
+
+### 2. Agent orchestrator
+The core. Claude decides per-message whether to retrieve strategy context, call a live-data tool, both, or answer directly. Use function calling with a small tool schema (aim for 3-6 tools, not a heavy framework) — easier to debug and better for learning the underlying mechanics.
+
+### 3. Vector store (RAG)
+- Suggested: pgvector (you already know Postgres)
+- Corpus: official FPL rules, gameweek strategy write-ups, historical captaincy/differential articles
+- Handles judgment-based questions ("should I take a hit for this transfer?")
+
+### 4. FPL API tools
+Thin wrappers around the FPL API. Handles fact-based questions.
+
+Suggested tool signatures:
+```
+get_my_team(team_id) -> current squad, bank, free transfers
+get_fixtures(team_id, num_gameweeks) -> fixture difficulty for owned players' clubs
+get_player_stats(player_id) -> form, xG/xA, minutes, price changes
+get_price_changes() -> recent/predicted price movements
+```
+
+**Auth notes (Classic FPL API, `fantasy.premierleague.com/api/`):**
+- No login required for most of what this project needs, given a known team ID (found in your FPL URL: `fantasy.premierleague.com/entry/<TEAM_ID>/event/30`):
+  - `entry/{team_id}/` — general team info
+  - `entry/{team_id}/event/{gw}/picks/` — squad picks for a given gameweek
+  - `entry/{team_id}/history/`, `entry/{team_id}/transfers/`
+  - `bootstrap-static/` — all player/team IDs, prices, deadlines
+  - `fixtures/`, `element-summary/{player_id}/`
+- Login required for:
+  - `my-team/{manager_id}/` — bank balance and free transfers in a slightly different format than the public picks endpoint
+  - Anything involving in-progress (not-yet-finalized) transfers for the current gameweek
+  - Any write action — setting captain, making transfers via the API (must match the authenticated manager ID)
+- **v1 scope**: build read-only features (squad viewing, fixture analysis, transfer *suggestions*) using only the public team-ID endpoints — no auth needed. Treat "assistant executes transfers/captain changes on your behalf" as a stretch goal requiring login.
+- **Draft API caveat**: FPL Draft (the mode the draft-recommendation engine targets) runs on a separate backend at `draft.premierleague.com`, not the classic-game API above. Its public/private endpoint split hasn't been confirmed here — research this specifically when starting the draft tool (good first task to hand Claude Code).
+
+### 5. Draft recommendation engine
+New tool category, not a new subsystem — plugs into the orchestrator like the FPL API tools.
+
+**Core algorithm:**
+1. **Player valuation** — start simple: last season's points, or a blend of xG/xA + minutes + fixture-adjusted multiplier. Don't over-engineer v1.
+   - **Edge case: players with no PL history** (debutants, new signings from other leagues/competitions) have no prior-season points or PL xG/xA to feed the valuation function.
+     - **v1**: don't fake a confident projection. Pull the player's official FPL price from `bootstrap-static/` as a rough external signal (FPL's own staff already price new signings based on transfer fee, reputation, and expected role — a genuine judgment call, not stats-derived), and flag the player as "unknown/high-variance" in the tool's output rather than ranking them as if their number were as reliable as an established player's. Let the human make the final call on draft-day gambles.
+     - **v2**: pull the player's stats from their previous league (goals/assists/xG per 90 in the Championship, Bundesliga, Eredivisie, etc.) and apply a league-strength adjustment factor to project expected PL output — a well-known technique among FPL analysts (e.g. discounting Championship output more heavily than Bundesliga output). Requires a secondary data source beyond the FPL API itself.
+2. **Value-over-replacement (VOR)** — a player's draft value = projected points minus the next-best available player at that position. This is what makes draft strategy nontrivial (e.g. a mediocre keeper becomes valuable once all good keepers are gone).
+3. **Snake draft simulation** — given a seed position and league size, simulate forward assuming opponents draft roughly by ADP or VOR ranking (plus some randomness to model human unpredictability). Predicts what's likely still available at your next pick.
+4. **Constraint filtering** — at each simulated pick, filter candidates by roster legality before ranking by value:
+   - Positional: exactly 2 GK, 5 DEF, 5 MID, 3 FWD (15 total)
+   - Starting XI validity: 1 GK + at least 3 DEF + at least 1 FWD among 10 outfield players
+   - Club cap: max N players per club — **make this a configurable parameter** (e.g. `max_per_club: 3`), don't hardcode; confirm your league's actual rule since this is a Classic FPL rule and may not be enforced the same way in Draft
+   - Availability: player not yet drafted by anyone in the league
+
+**Two modes:**
+- **Pre-draft**: run valuation + simulation once, produce a round-by-round target list (2-3 alternates per round) for your seed position. Build this first — it's the harder algorithmic core.
+- **Pick-by-pick (live)**: re-run the same engine incrementally after each pick (yours or an opponent's), removing drafted players and recomputing. Mostly a thin state-tracking wrapper around the pre-draft logic, plus handling when opponents deviate from the simulated assumptions.
+
+Suggested tool signature:
+```
+get_draft_recommendation(seed_position, league_size, current_roster, drafted_players, max_per_club=3) -> ranked target list
+```
+
+### 5b. Classic squad selection (v2)
+A second, distinct optimization mode alongside the draft engine — not a mode switch on the same algorithm, since the underlying problem is different.
+
+**Why it's different from draft:** Draft has no budget or prices — scarcity comes from other managers picking before you (solved via VOR + snake simulation). Classic FPL has a fixed budget and per-player prices — scarcity comes from money, not turn order. This is a **constrained optimization / knapsack-style problem**: maximize total projected points subject to:
+- Total cost ≤ £100m (configurable)
+- Exactly 2 GK, 5 DEF, 5 MID, 3 FWD (15 total)
+- Max N players per club (configurable, default 3)
+- (Optionally) starting XI formation validity
+
+**Approach:** integer/linear programming (e.g. Python's `PuLP` or `scipy.optimize.linprog` with integer constraints) rather than the simulate-forward-and-rank approach draft mode uses.
+
+**Shared vs. new:** the player valuation step (points projection, debutant handling — see above) is fully reusable between draft and classic modes. Only the allocation logic differs.
+
+Suggested tool signature:
+```
+get_classic_squad_recommendation(budget=100.0, max_per_club=3) -> optimal 15-man squad within budget
+```
+
+**Why build it (v2, not v1):** draft mode is the immediate personal use case and the v1 priority. Classic mode is worth adding afterward because it demonstrates a genuinely different algorithmic skill (constrained optimization vs. simulation) on top of the same data/valuation layer — good breadth for a portfolio without duplicating work.
+
+### 6. Evaluation
+Log (question, tools called, retrieved context, final answer) for every interaction. Build a small test set of representative questions with expected/acceptable answers. Use this to check whether prompt or retrieval changes actually improve things — this is the most underrated skill for an AI engineering portfolio.
+
+## Suggested build order
+
+1. FPL API tools (standalone, no AI needed yet — just data plumbing)
+2. Agent orchestrator with basic tool-calling wired to the API tools
+3. RAG layer (vector store + strategy corpus)
+4. Draft recommendation engine — pre-draft mode first, then pick-by-pick
+5. Evaluation harness
+
+## Tech stack notes
+- Backend: Python (most LLM/RAG tooling lives here) or keep it in Ruby/JS if you'd rather lean on existing strengths for the plumbing — the tool-calling pattern is language-agnostic
+- Vector DB: pgvector
+- LLM: Claude API (Anthropic SDK) — build v1 tightly coupled to this, don't abstract prematurely
+- Data source: FPL public API (no auth required)
+- **Design note**: keep the "call the model" step isolated in a single function/module rather than scattering provider-specific calls throughout the codebase. This is just good structure (not a multi-provider abstraction project) — it means swapping or comparing providers later isn't painful, without spending v1 time on an abstraction layer you don't need yet.
+
+## Additional considerations
+
+### v1
+- **Explainability** — every recommendation (transfer, captain, draft pick) should come with a short "why" grounded in the actual data used, not just a bare answer. Ties into the eval story: you can check whether the reasoning is actually consistent with the data pulled, not just whether the final answer looks plausible.
+- **Backtesting the valuation model** — separate from the agent-level eval harness (see Evaluation above). Validate the points-projection formula against last season's actual results before trusting it for this season's draft/transfers. Concrete "did my model actually work" story for interviews.
+- **Caching / rate limits** — the FPL API isn't officially documented or rate-limit-published. Cache `bootstrap-static/` and fixture data locally rather than hitting the API on every tool call — better latency, and avoids hammering an undocumented public API.
+- **Promoted clubs** — teams newly up from the Championship have limited/no PL history as a *team* (distinct from the individual-player debutant problem above), which affects fixture-difficulty ratings and projections for all their players, not just one. Apply the same "flag as high-variance" treatment used for debutant players.
+- **Set-piece and role data** — penalty takers, corner/free-kick takers, and starting-XI certainty (a rotation risk isn't worth the same as a guaranteed starter). Matters a lot for projection accuracy; not captured by raw stats alone.
+
+### v2
+- **Chip strategy** — when to use wildcard, bench boost, triple captain, free hit (Classic). A natural RAG-answerable strategy question, not currently addressed.
+- **Gameweek blanks/doubles** — postponed fixtures (cup collisions) mean some gameweeks have teams playing 0 or 2 games. Significantly affects transfer and captaincy advice; not currently modeled.
+
+## Future extensions (not v1)
+- **Classic squad selection** — budget-constrained squad optimization (see section 5b above) alongside the draft engine. Different algorithmic approach (integer/linear programming vs. draft simulation), reuses the shared valuation layer.
+- **Multi-provider support** — deprioritized for v1. Building a clean provider-agnostic layer (so a ChatGPT user could use this too) is a legitimate but separate skill from RAG/agents/eval, which is the core portfolio focus here. Revisit as a v2 experiment specifically for the evaluation story — e.g. comparing how different models handle the draft-recommendation reasoning or RAG-grounded answers — rather than as a day-one requirement.
+- **UI beyond CLI** — see UI section below; sequence as CLI → Slack bot / minimal web chat → dashboard, only once the backend is solid.
+- **Live transfer/captain execution** — requires FPL login/auth (see Auth notes above); v1 stays read-only/recommendation-only.
+
+## UI
+- **v1**: CLI or REPL loop — keeps focus on the orchestrator/RAG/agent logic rather than frontend work.
+- **v2**: simple web chat interface (single-page React or plain HTML/JS) once the backend `/chat` endpoint exists — a day or so of work. Consider showing "tools called" per response as a lightweight observability/demo touch.
+- **Alternative to custom web UI**: build it as a Slack bot instead. Free chat interface, and it's a common real-world pattern for internal AI tools — arguably better portfolio signal than a custom frontend.
+- **v3 (optional)**: a small dashboard — chat panel plus persistent squad/fixtures/draft-board views. Only worth it once the core agent/RAG logic is solid; a polished UI on top of a weak backend undercuts the point of the project.

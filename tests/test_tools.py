@@ -1,0 +1,151 @@
+from unittest.mock import MagicMock
+
+from fpl_assistant.api import tools
+
+
+def make_mock_client(bootstrap_static, entry=None, picks=None, fixtures=None, element_summary=None):
+    client = MagicMock()
+    client.get_bootstrap_static.return_value = bootstrap_static
+    client.get_entry.return_value = entry or {"name": "Test Team", "current_event": 2}
+    client.get_entry_picks.return_value = picks or {
+        "picks": [
+            {"element": 100, "is_captain": True, "is_vice_captain": False, "multiplier": 2},
+            {"element": 200, "is_captain": False, "is_vice_captain": True, "multiplier": 1},
+        ],
+        "entry_history": {"bank": 5, "value": 1005, "event_transfers": 1, "event_transfers_cost": 0},
+    }
+    client.get_fixtures.return_value = fixtures or []
+    client.get_element_summary.return_value = element_summary or {"history": []}
+    return client
+
+
+def test_get_my_team_shapes_squad_and_bank(bootstrap_static):
+    client = make_mock_client(bootstrap_static)
+
+    result = tools.get_my_team(12345, client=client)
+
+    assert result["team_name"] == "Test Team"
+    assert result["event"] == 2
+    assert result["bank"] == 0.5
+    assert result["squad_value"] == 100.5
+    assert len(result["squad"]) == 2
+    saka = next(p for p in result["squad"] if p["name"] == "Saka")
+    assert saka["team"] == "Arsenal"
+    assert saka["position"] == "MID"
+    assert saka["is_captain"] is True
+
+
+def test_get_my_team_falls_back_to_bootstrap_when_entry_has_no_current_event(bootstrap_static):
+    entry = {"name": "Test Team"}  # no "current_event" key, e.g. a stale/partial payload
+    client = make_mock_client(bootstrap_static, entry=entry)
+
+    result = tools.get_my_team(12345, client=client)
+
+    # bootstrap_static fixture has event id=2 marked is_current
+    assert result["event"] == 2
+
+
+def test_get_fixtures_filters_to_owned_clubs_and_window(bootstrap_static):
+    fixtures = [
+        {"event": 2, "finished": False, "team_h": 1, "team_a": 2, "team_h_difficulty": 3, "team_a_difficulty": 4},
+        {"event": 6, "finished": False, "team_h": 1, "team_a": 2, "team_h_difficulty": 2, "team_a_difficulty": 2},
+        {"event": None, "finished": False, "team_h": 1, "team_a": 2, "team_h_difficulty": 1, "team_a_difficulty": 1},
+    ]
+    client = make_mock_client(bootstrap_static, fixtures=fixtures)
+
+    result = tools.get_fixtures(12345, num_gameweeks=3, client=client)
+
+    assert set(result["fixtures_by_club"].keys()) == {"Arsenal", "Chelsea"}
+    assert len(result["fixtures_by_club"]["Arsenal"]) == 1
+    assert result["fixtures_by_club"]["Arsenal"][0]["opponent"] == "Chelsea"
+    assert result["fixtures_by_club"]["Arsenal"][0]["difficulty"] == 3
+
+
+def test_get_fixtures_handles_double_and_blank_gameweeks(bootstrap_static):
+    three_team_bootstrap = {
+        **bootstrap_static,
+        "teams": bootstrap_static["teams"] + [{"id": 3, "name": "Everton"}],
+    }
+    fixtures = [
+        # Arsenal double gameweek: two fixtures in the same event, vs different opponents.
+        {"event": 2, "finished": False, "team_h": 1, "team_a": 2, "team_h_difficulty": 3, "team_a_difficulty": 4},
+        {"event": 2, "finished": False, "team_h": 3, "team_a": 1, "team_h_difficulty": 2, "team_a_difficulty": 3},
+        # Chelsea has no fixture at all in event 3 -- a blank gameweek for them.
+        {"event": 3, "finished": False, "team_h": 3, "team_a": 1, "team_h_difficulty": 2, "team_a_difficulty": 2},
+    ]
+    client = make_mock_client(three_team_bootstrap, fixtures=fixtures)
+
+    result = tools.get_fixtures(12345, num_gameweeks=2, client=client)
+
+    arsenal_events = [f["event"] for f in result["fixtures_by_club"]["Arsenal"]]
+    chelsea_events = [f["event"] for f in result["fixtures_by_club"]["Chelsea"]]
+
+    assert arsenal_events.count(2) == 2  # double gameweek
+    assert chelsea_events.count(3) == 0  # blank gameweek
+
+
+def test_get_player_stats_includes_recent_history(bootstrap_static):
+    element_summary = {
+        "history": [
+            {
+                "round": 1,
+                "opponent_team": 2,
+                "minutes": 90,
+                "goals_scored": 1,
+                "assists": 0,
+                "expected_goals": "0.8",
+                "expected_assists": "0.1",
+                "total_points": 8,
+            }
+        ]
+    }
+    client = make_mock_client(bootstrap_static, element_summary=element_summary)
+
+    result = tools.get_player_stats(100, client=client)
+
+    assert result["name"] == "Saka"
+    assert result["price"] == 10.0
+    assert result["price_change_event"] == 0.1
+    assert len(result["recent_history"]) == 1
+    assert result["recent_history"][0]["goals"] == 1
+
+
+def test_get_player_stats_handles_debutant_with_no_history_or_xg(bootstrap_static):
+    debutant = dict(bootstrap_static["elements"][0])
+    debutant.update(id=300, web_name="NewSigning", expected_goals=None, expected_assists=None)
+    bootstrap = {
+        **bootstrap_static,
+        "elements": bootstrap_static["elements"] + [debutant],
+    }
+    client = make_mock_client(bootstrap, element_summary={"history": []})
+
+    result = tools.get_player_stats(300, client=client)
+
+    assert result["name"] == "NewSigning"
+    assert result["expected_goals_season"] is None
+    assert result["recent_history"] == []
+
+
+def test_get_price_changes_returns_empty_lists_when_nothing_has_moved(bootstrap_static):
+    unchanged = {
+        **bootstrap_static,
+        "elements": [
+            {**e, "cost_change_event": 0} for e in bootstrap_static["elements"]
+        ],
+    }
+    client = make_mock_client(unchanged)
+
+    result = tools.get_price_changes(client=client)
+
+    assert result == {"risers": [], "fallers": []}
+
+
+def test_get_price_changes_splits_risers_and_fallers(bootstrap_static):
+    client = make_mock_client(bootstrap_static)
+
+    result = tools.get_price_changes(client=client)
+
+    assert len(result["risers"]) == 1
+    assert result["risers"][0]["name"] == "Saka"
+    assert len(result["fallers"]) == 1
+    assert result["fallers"][0]["name"] == "Palmer"

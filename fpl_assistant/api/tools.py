@@ -1,0 +1,195 @@
+"""High-level, agent-facing FPL tools.
+
+Each function here is meant to map directly onto a tool the orchestrator can
+call. They compose the low-level FPLClient endpoints and bootstrap-static
+lookups into the shapes described in ARCHITECTURE.md.
+
+v1 scope: read-only, public team-ID endpoints only. Anything needing login
+(free transfers remaining, in-progress transfers) is flagged rather than
+guessed at -- see the auth notes in ARCHITECTURE.md.
+"""
+
+from fpl_assistant.api.client import FPLClient
+
+POSITIONS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
+
+
+def _current_event(bootstrap: dict) -> int:
+    for event in bootstrap["events"]:
+        if event["is_current"]:
+            return event["id"]
+    # Before gameweek 1 kicks off, fall back to the next scheduled event.
+    for event in bootstrap["events"]:
+        if event["is_next"]:
+            return event["id"]
+    raise ValueError("Could not determine current gameweek from bootstrap-static")
+
+
+def _index_by_id(items: list[dict]) -> dict:
+    return {item["id"]: item for item in items}
+
+
+def get_my_team(team_id: int, client: FPLClient | None = None) -> dict:
+    """Current squad, bank, and this-gameweek transfer activity for a team.
+
+    Free-transfers-remaining is NOT included: the public API doesn't expose
+    it (it lives behind the login-required my-team/{manager_id}/ endpoint).
+    """
+    client = client or FPLClient()
+    bootstrap = client.get_bootstrap_static()
+    elements_by_id = _index_by_id(bootstrap["elements"])
+    teams_by_id = _index_by_id(bootstrap["teams"])
+
+    entry = client.get_entry(team_id)
+    event = entry.get("current_event") or _current_event(bootstrap)
+    picks_data = client.get_entry_picks(team_id, event)
+
+    squad = []
+    for pick in picks_data["picks"]:
+        element = elements_by_id[pick["element"]]
+        squad.append(
+            {
+                "player_id": element["id"],
+                "name": element["web_name"],
+                "team": teams_by_id[element["team"]]["name"],
+                "position": POSITIONS[element["element_type"]],
+                "price": element["now_cost"] / 10,
+                "is_captain": pick["is_captain"],
+                "is_vice_captain": pick["is_vice_captain"],
+                "multiplier": pick["multiplier"],
+            }
+        )
+
+    entry_history = picks_data.get("entry_history", {})
+
+    return {
+        "team_id": team_id,
+        "team_name": entry.get("name"),
+        "event": event,
+        "squad": squad,
+        "bank": entry_history.get("bank", 0) / 10,
+        "squad_value": entry_history.get("value", 0) / 10,
+        "transfers_made_this_event": entry_history.get("event_transfers"),
+        "transfer_cost_this_event": entry_history.get("event_transfers_cost"),
+        "note": "free-transfers-remaining requires authenticated my-team/ endpoint; not included",
+    }
+
+
+def get_fixtures(team_id: int, num_gameweeks: int = 5, client: FPLClient | None = None) -> dict:
+    """Upcoming fixture difficulty for the clubs of players in `team_id`'s squad."""
+    client = client or FPLClient()
+    team = get_my_team(team_id, client=client)
+    owned_club_names = {p["team"] for p in team["squad"]}
+
+    bootstrap = client.get_bootstrap_static()
+    teams_by_id = _index_by_id(bootstrap["teams"])
+    teams_by_name = {t["name"]: t for t in bootstrap["teams"]}
+
+    all_fixtures = client.get_fixtures()
+    upcoming = [f for f in all_fixtures if not f["finished"] and f["event"] is not None]
+    upcoming.sort(key=lambda f: f["event"])
+
+    current_event = team["event"]
+    target_events = set(range(current_event, current_event + num_gameweeks))
+
+    by_club = {name: [] for name in owned_club_names}
+    for fixture in upcoming:
+        if fixture["event"] not in target_events:
+            continue
+        home = teams_by_id[fixture["team_h"]]["name"]
+        away = teams_by_id[fixture["team_a"]]["name"]
+        if home in owned_club_names:
+            by_club[home].append(
+                {
+                    "event": fixture["event"],
+                    "opponent": away,
+                    "venue": "H",
+                    "difficulty": fixture["team_h_difficulty"],
+                }
+            )
+        if away in owned_club_names:
+            by_club[away].append(
+                {
+                    "event": fixture["event"],
+                    "opponent": home,
+                    "venue": "A",
+                    "difficulty": fixture["team_a_difficulty"],
+                }
+            )
+
+    return {
+        "team_id": team_id,
+        "from_event": current_event,
+        "num_gameweeks": num_gameweeks,
+        "fixtures_by_club": by_club,
+    }
+
+
+def get_player_stats(player_id: int, client: FPLClient | None = None) -> dict:
+    """Form, expected goals/assists, minutes, and recent price movement for one player."""
+    client = client or FPLClient()
+    bootstrap = client.get_bootstrap_static()
+    elements_by_id = _index_by_id(bootstrap["elements"])
+    teams_by_id = _index_by_id(bootstrap["teams"])
+
+    element = elements_by_id[player_id]
+    summary = client.get_element_summary(player_id)
+
+    recent_history = [
+        {
+            "event": gw["round"],
+            "opponent_team": gw["opponent_team"],
+            "minutes": gw["minutes"],
+            "goals": gw["goals_scored"],
+            "assists": gw["assists"],
+            "expected_goals": gw.get("expected_goals"),
+            "expected_assists": gw.get("expected_assists"),
+            "points": gw["total_points"],
+        }
+        for gw in summary["history"][-5:]
+    ]
+
+    return {
+        "player_id": player_id,
+        "name": element["web_name"],
+        "team": teams_by_id[element["team"]]["name"],
+        "position": POSITIONS[element["element_type"]],
+        "price": element["now_cost"] / 10,
+        "form": element["form"],
+        "total_points": element["total_points"],
+        "minutes": element["minutes"],
+        "selected_by_percent": element["selected_by_percent"],
+        "expected_goals_season": element.get("expected_goals"),
+        "expected_assists_season": element.get("expected_assists"),
+        "price_change_event": element["cost_change_event"] / 10,
+        "price_change_season": element["cost_change_start"] / 10,
+        "recent_history": recent_history,
+    }
+
+
+def get_price_changes(client: FPLClient | None = None, limit: int = 10) -> dict:
+    """Recent price movements across all players, split into risers and fallers.
+
+    Derived from bootstrap-static's cost_change_event field (change since the
+    last gameweek), not a dedicated "predicted price changes" endpoint --
+    the FPL API doesn't expose predictions, only what has already happened.
+    """
+    client = client or FPLClient()
+    bootstrap = client.get_bootstrap_static()
+
+    changed = [e for e in bootstrap["elements"] if e["cost_change_event"] != 0]
+    changed.sort(key=lambda e: e["cost_change_event"], reverse=True)
+
+    def _fmt(element: dict) -> dict:
+        return {
+            "player_id": element["id"],
+            "name": element["web_name"],
+            "price": element["now_cost"] / 10,
+            "change_event": element["cost_change_event"] / 10,
+            "change_season": element["cost_change_start"] / 10,
+        }
+
+    risers = [_fmt(e) for e in changed if e["cost_change_event"] > 0][:limit]
+    fallers = [_fmt(e) for e in reversed(changed) if e["cost_change_event"] < 0][:limit]
+
+    return {"risers": risers, "fallers": fallers}
