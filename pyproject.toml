@@ -5,7 +5,12 @@ description = "Agentic chatbot for Fantasy Premier League: RAG strategy Q&A, liv
 requires-python = ">=3.11"
 dependencies = [
     "requests>=2.31",
+    "anthropic>=0.72",
+    "python-dotenv>=1.0",
 ]
+
+[project.scripts]
+fpl-assistant = "fpl_assistant.cli:main"
 
 [project.optional-dependencies]
 dev = [

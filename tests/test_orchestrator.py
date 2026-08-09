@@ -1,0 +1,190 @@
+from types import SimpleNamespace
+from unittest.mock import MagicMock
+
+import pytest
+
+import fpl_assistant.agent.orchestrator as orchestrator_module
+from fpl_assistant.agent.orchestrator import _run_tool_loop
+
+
+def text_block(text):
+    return SimpleNamespace(type="text", text=text)
+
+
+def tool_use_block(tool_id, name, tool_input):
+    return SimpleNamespace(type="tool_use", id=tool_id, name=name, input=tool_input)
+
+
+def fake_response(stop_reason, content):
+    return SimpleNamespace(stop_reason=stop_reason, content=content)
+
+
+def test_run_tool_loop_returns_text_with_no_tool_calls():
+    client = MagicMock()
+    client.messages.create.return_value = fake_response(
+        "end_turn", [text_block("Hello there.")]
+    )
+    messages = [{"role": "user", "content": "hi"}]
+
+    reply = _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+
+    assert reply == "Hello there."
+    assert messages[-1]["role"] == "assistant"
+
+
+def test_run_tool_loop_executes_tool_then_returns_final_text(monkeypatch):
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        fake_response(
+            "tool_use",
+            [
+                text_block("Let me check."),
+                tool_use_block("toolu_1", "get_price_changes", {"limit": 5}),
+            ],
+        ),
+        fake_response("end_turn", [text_block("Here are the risers.")]),
+    ]
+
+    monkeypatch.setattr(
+        orchestrator_module,
+        "execute_tool",
+        lambda name, tool_input, fpl_client: {"risers": [], "fallers": []},
+    )
+
+    messages = [{"role": "user", "content": "who's rising in price?"}]
+    reply = _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+
+    assert reply == "Here are the risers."
+    # tool_result message was appended between the two assistant turns
+    tool_result_message = messages[-2]
+    assert tool_result_message["role"] == "user"
+    assert tool_result_message["content"][0]["tool_use_id"] == "toolu_1"
+    assert tool_result_message["content"][0]["is_error"] is False
+
+
+def test_run_tool_loop_marks_tool_errors(monkeypatch):
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        fake_response(
+            "tool_use",
+            [tool_use_block("toolu_1", "get_my_team", {"team_id": -1})],
+        ),
+        fake_response("end_turn", [text_block("That team ID looks invalid.")]),
+    ]
+
+    monkeypatch.setattr(
+        orchestrator_module,
+        "execute_tool",
+        lambda name, tool_input, fpl_client: {"error": "team_id must be a positive integer"},
+    )
+
+    messages = [{"role": "user", "content": "show my team -1"}]
+    _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+
+    tool_result_message = messages[-2]
+    assert tool_result_message["content"][0]["is_error"] is True
+
+
+def test_run_tool_loop_caps_iterations_to_avoid_unbounded_loop(monkeypatch):
+    monkeypatch.setattr(orchestrator_module, "MAX_TOOL_ITERATIONS", 2)
+
+    client = MagicMock()
+    client.messages.create.return_value = fake_response(
+        "tool_use", [tool_use_block("toolu_x", "get_price_changes", {"limit": 5})]
+    )
+    monkeypatch.setattr(
+        orchestrator_module,
+        "execute_tool",
+        lambda name, tool_input, fpl_client: {"risers": [], "fallers": []},
+    )
+
+    messages = [{"role": "user", "content": "loop forever?"}]
+    reply = _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+
+    assert "too many tool calls" in reply.lower()
+    assert client.messages.create.call_count == 2
+
+
+def test_run_tool_loop_executes_parallel_tool_calls_in_one_turn(monkeypatch):
+    # The API allows multiple tool_use blocks in a single assistant turn
+    # (parallel tool use, on by default) -- both must run, and both results
+    # must land in a single following user message.
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        fake_response(
+            "tool_use",
+            [
+                tool_use_block("toolu_a", "get_price_changes", {"limit": 5}),
+                tool_use_block("toolu_b", "get_player_stats", {"player_id": 1}),
+            ],
+        ),
+        fake_response("end_turn", [text_block("Done.")]),
+    ]
+
+    calls = []
+
+    def fake_execute(name, tool_input, fpl_client):
+        calls.append(name)
+        return {"ok": name}
+
+    monkeypatch.setattr(orchestrator_module, "execute_tool", fake_execute)
+
+    messages = [{"role": "user", "content": "check prices and player 1"}]
+    _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+
+    assert calls == ["get_price_changes", "get_player_stats"]
+    tool_result_message = messages[-2]
+    assert len(tool_result_message["content"]) == 2
+    assert tool_result_message["content"][0]["tool_use_id"] == "toolu_a"
+    assert tool_result_message["content"][1]["tool_use_id"] == "toolu_b"
+
+
+def test_run_tool_loop_handles_empty_content_response():
+    client = MagicMock()
+    client.messages.create.return_value = fake_response("end_turn", [])
+    messages = [{"role": "user", "content": "..."}]
+
+    reply = _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+
+    assert reply == ""
+
+
+def test_run_tool_loop_does_not_swallow_client_errors():
+    # _run_tool_loop only catches tool-execution failures (handled inside
+    # execute_tool); an error from the Anthropic client itself should
+    # propagate untouched, to be handled by the caller (cli.py's REPL guard).
+    client = MagicMock()
+    client.messages.create.side_effect = RuntimeError("network boom")
+    messages = [{"role": "user", "content": "hi"}]
+
+    try:
+        _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+        assert False, "expected RuntimeError to propagate"
+    except RuntimeError as exc:
+        assert "network boom" in str(exc)
+
+
+def test_build_client_raises_clear_error_without_credentials(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+
+    with pytest.raises(RuntimeError, match="No Anthropic credentials found"):
+        orchestrator_module._build_client()
+
+
+def test_build_client_succeeds_with_api_key(monkeypatch):
+    monkeypatch.setenv("ANTHROPIC_API_KEY", "sk-test-fake-key")
+    monkeypatch.delenv("ANTHROPIC_AUTH_TOKEN", raising=False)
+
+    client = orchestrator_module._build_client()
+
+    assert client is not None
+
+
+def test_build_client_succeeds_with_auth_token_only(monkeypatch):
+    monkeypatch.delenv("ANTHROPIC_API_KEY", raising=False)
+    monkeypatch.setenv("ANTHROPIC_AUTH_TOKEN", "fake-oauth-token")
+
+    client = orchestrator_module._build_client()
+
+    assert client is not None
