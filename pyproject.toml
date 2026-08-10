@@ -7,16 +7,27 @@ dependencies = [
     "requests>=2.31",
     "anthropic>=0.72",
     "python-dotenv>=1.0",
+    "psycopg[binary]>=3.1",
+    "pgvector>=0.3",
 ]
 
 [project.scripts]
 fpl-assistant = "fpl_assistant.cli:main"
+fpl-assistant-ingest = "fpl_assistant.rag.ingest:main"
 
 [project.optional-dependencies]
 dev = [
     "pytest>=8.0",
     "pytest-mock>=3.14",
     "responses>=0.25",
+]
+# Embedding backends for the RAG layer (fpl_assistant/rag/embeddings.py) --
+# install whichever one EMBEDDING_PROVIDER is set to, not both.
+rag-voyage = [
+    "voyageai>=0.3",
+]
+rag-local = [
+    "sentence-transformers>=3.0",
 ]
 
 [tool.pytest.ini_options]
