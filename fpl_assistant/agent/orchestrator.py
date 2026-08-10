@@ -43,6 +43,19 @@ fixtures, or strategy conventions from memory. If a question needs a team ID, \
 player ID, seed position, or league size you don't have, ask the user for it \
 rather than guessing.
 
+When a tool parameter has a stated default and the user hasn't specified a \
+value, use the default rather than asking -- but say in your answer that \
+you used it (e.g. "assuming the standard 3-per-club limit") so the user \
+can correct you if their case is different, instead of silently assuming.
+
+When answering from search_strategy_corpus results, stick to what the \
+retrieved text actually says. Don't rank one option as "stronger" or \
+"better", and don't invent a specific tactical rule, sequencing, or \
+threshold, unless the retrieved content states it directly. If the corpus \
+doesn't cover a nuance of the question, say so explicitly rather than \
+filling the gap with a plausible-sounding guess -- a partial, honest answer \
+beats a complete but partly invented one.
+
 When you give advice (a transfer, a captain pick, a differential), give a \
 short "why" grounded in the specific data you pulled, not just a bare \
 recommendation."""

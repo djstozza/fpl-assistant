@@ -165,16 +165,28 @@ TOOL_SCHEMAS = [
                 "current_roster": {
                     "type": "array",
                     "items": {"type": "integer"},
-                    "description": "Player IDs you've already drafted, if mid-draft; empty for pre-draft",
+                    "description": (
+                        "Player IDs you've already drafted, if mid-draft. Defaults to an "
+                        "empty list for pre-draft planning -- don't ask the user for this, "
+                        "just omit it or pass an empty list."
+                    ),
                 },
                 "drafted_players": {
                     "type": "array",
                     "items": {"type": "integer"},
-                    "description": "Player IDs drafted by anyone so far (including yours), if mid-draft",
+                    "description": (
+                        "Player IDs drafted by anyone so far (including yours), if "
+                        "mid-draft. Defaults to an empty list for pre-draft planning -- "
+                        "don't ask the user for this, just omit it or pass an empty list."
+                    ),
                 },
                 "max_per_club": {
                     "type": "integer",
-                    "description": "Max players allowed from one club per squad, e.g. 3",
+                    "description": (
+                        "Max players allowed from one club per squad. Defaults to 3 "
+                        "(the standard FPL rule) if not specified -- don't ask the user "
+                        "for this unless they mention their league uses a different limit."
+                    ),
                 },
             },
             "required": [
