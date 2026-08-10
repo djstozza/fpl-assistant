@@ -139,3 +139,48 @@ def test_execute_tool_get_price_changes_success(bootstrap_static):
 
     assert "error" not in result
     assert "risers" in result and "fallers" in result
+
+
+def test_execute_tool_search_strategy_corpus_rejects_empty_query():
+    result = execute_tool("search_strategy_corpus", {"query": "   "}, MagicMock(), MagicMock())
+    assert "error" in result
+    assert "query" in result["error"]
+
+
+def test_execute_tool_search_strategy_corpus_rejects_missing_query():
+    result = execute_tool("search_strategy_corpus", {}, MagicMock(), MagicMock())
+    assert "error" in result
+    assert "Missing required field" in result["error"]
+
+
+def test_execute_tool_search_strategy_corpus_reports_unavailable_when_no_retriever():
+    result = execute_tool(
+        "search_strategy_corpus", {"query": "differentials"}, MagicMock(), None
+    )
+    assert "error" in result
+    assert "not configured" in result["error"]
+
+
+def test_execute_tool_search_strategy_corpus_wraps_retriever_exceptions():
+    retriever = MagicMock()
+    retriever.search.side_effect = RuntimeError("connection refused")
+
+    result = execute_tool(
+        "search_strategy_corpus", {"query": "differentials"}, MagicMock(), retriever
+    )
+
+    assert "error" in result
+    assert "connection refused" in result["error"]
+
+
+def test_execute_tool_search_strategy_corpus_success():
+    retriever = MagicMock()
+    retriever.search.return_value = [{"source": "a.md", "content": "some strategy text"}]
+
+    result = execute_tool(
+        "search_strategy_corpus", {"query": "differentials"}, MagicMock(), retriever
+    )
+
+    assert "error" not in result
+    assert result["results"] == [{"source": "a.md", "content": "some strategy text"}]
+    retriever.search.assert_called_once_with("differentials", limit=5)

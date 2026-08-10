@@ -15,22 +15,28 @@ Security notes:
 
 import json
 import os
+import sys
 
 import anthropic
 
 from fpl_assistant.agent.tools import TOOL_SCHEMAS, execute_tool
 from fpl_assistant.api.client import FPLClient
+from fpl_assistant.rag.retrieve import Retriever
 
 DEFAULT_MODEL = "claude-sonnet-5"
 MAX_TOOL_ITERATIONS = 8
 
 SYSTEM_PROMPT = """You are FPL Assistant, a Fantasy Premier League strategy and squad-management \
 assistant. You have tools that pull live data from the official FPL API: current \
-squads, fixture difficulty, player stats, and price changes.
+squads, fixture difficulty, player stats, and price changes. You also have a \
+search_strategy_corpus tool over grounded rules/strategy content -- use it for \
+judgment-based questions (e.g. "should I take a hit?", "is a differential \
+captain worth it?"), combined with live-data tools when the question also \
+needs current facts.
 
-Ground every factual claim in a tool call -- don't guess at prices, form, or \
-fixtures from memory. If a question needs a team ID or player ID you don't \
-have, ask the user for it rather than guessing.
+Ground every factual claim in a tool call -- don't guess at prices, form, \
+fixtures, or strategy conventions from memory. If a question needs a team ID \
+or player ID you don't have, ask the user for it rather than guessing.
 
 When you give advice (a transfer, a captain pick, a differential), give a \
 short "why" grounded in the specific data you pulled, not just a bare \
@@ -55,9 +61,23 @@ def _build_client() -> anthropic.Anthropic:
     return anthropic.Anthropic()
 
 
+def _build_retriever() -> Retriever | None:
+    """Best-effort: RAG is additive on top of the tool-calling core, so a
+    missing DATABASE_URL (RAG layer not set up yet) shouldn't stop the
+    assistant from starting -- search_strategy_corpus just reports itself
+    unavailable (see agent/tools.py) instead of crashing the whole session.
+    """
+    try:
+        return Retriever()
+    except Exception as exc:  # noqa: BLE001 -- best-effort optional subsystem
+        print(f"Note: strategy corpus search unavailable ({exc}). Continuing without it.", file=sys.stderr)
+        return None
+
+
 def _run_tool_loop(
     client: anthropic.Anthropic,
     fpl_client: FPLClient,
+    retriever: Retriever | None,
     messages: list,
     model: str,
 ) -> str:
@@ -80,7 +100,7 @@ def _run_tool_loop(
         for block in response.content:
             if block.type != "tool_use":
                 continue
-            result = execute_tool(block.name, block.input, fpl_client)
+            result = execute_tool(block.name, block.input, fpl_client, retriever)
             tool_results.append(
                 {
                     "type": "tool_result",
@@ -101,10 +121,13 @@ class Orchestrator:
     def __init__(self, model: str = DEFAULT_MODEL):
         self.client = _build_client()
         self.fpl_client = FPLClient()
+        self.retriever = _build_retriever()
         self.model = model
         self.messages: list = []
 
     def send(self, user_message: str) -> str:
         self.messages.append({"role": "user", "content": user_message})
-        reply = _run_tool_loop(self.client, self.fpl_client, self.messages, self.model)
+        reply = _run_tool_loop(
+            self.client, self.fpl_client, self.retriever, self.messages, self.model
+        )
         return reply

@@ -26,7 +26,7 @@ def test_run_tool_loop_returns_text_with_no_tool_calls():
     )
     messages = [{"role": "user", "content": "hi"}]
 
-    reply = _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+    reply = _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5")
 
     assert reply == "Hello there."
     assert messages[-1]["role"] == "assistant"
@@ -48,11 +48,11 @@ def test_run_tool_loop_executes_tool_then_returns_final_text(monkeypatch):
     monkeypatch.setattr(
         orchestrator_module,
         "execute_tool",
-        lambda name, tool_input, fpl_client: {"risers": [], "fallers": []},
+        lambda name, tool_input, fpl_client, retriever: {"risers": [], "fallers": []},
     )
 
     messages = [{"role": "user", "content": "who's rising in price?"}]
-    reply = _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+    reply = _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5")
 
     assert reply == "Here are the risers."
     # tool_result message was appended between the two assistant turns
@@ -75,11 +75,11 @@ def test_run_tool_loop_marks_tool_errors(monkeypatch):
     monkeypatch.setattr(
         orchestrator_module,
         "execute_tool",
-        lambda name, tool_input, fpl_client: {"error": "team_id must be a positive integer"},
+        lambda name, tool_input, fpl_client, retriever: {"error": "team_id must be a positive integer"},
     )
 
     messages = [{"role": "user", "content": "show my team -1"}]
-    _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+    _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5")
 
     tool_result_message = messages[-2]
     assert tool_result_message["content"][0]["is_error"] is True
@@ -95,11 +95,11 @@ def test_run_tool_loop_caps_iterations_to_avoid_unbounded_loop(monkeypatch):
     monkeypatch.setattr(
         orchestrator_module,
         "execute_tool",
-        lambda name, tool_input, fpl_client: {"risers": [], "fallers": []},
+        lambda name, tool_input, fpl_client, retriever: {"risers": [], "fallers": []},
     )
 
     messages = [{"role": "user", "content": "loop forever?"}]
-    reply = _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+    reply = _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5")
 
     assert "too many tool calls" in reply.lower()
     assert client.messages.create.call_count == 2
@@ -123,14 +123,14 @@ def test_run_tool_loop_executes_parallel_tool_calls_in_one_turn(monkeypatch):
 
     calls = []
 
-    def fake_execute(name, tool_input, fpl_client):
+    def fake_execute(name, tool_input, fpl_client, retriever):
         calls.append(name)
         return {"ok": name}
 
     monkeypatch.setattr(orchestrator_module, "execute_tool", fake_execute)
 
     messages = [{"role": "user", "content": "check prices and player 1"}]
-    _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+    _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5")
 
     assert calls == ["get_price_changes", "get_player_stats"]
     tool_result_message = messages[-2]
@@ -144,7 +144,7 @@ def test_run_tool_loop_handles_empty_content_response():
     client.messages.create.return_value = fake_response("end_turn", [])
     messages = [{"role": "user", "content": "..."}]
 
-    reply = _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+    reply = _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5")
 
     assert reply == ""
 
@@ -158,7 +158,7 @@ def test_run_tool_loop_does_not_swallow_client_errors():
     messages = [{"role": "user", "content": "hi"}]
 
     try:
-        _run_tool_loop(client, MagicMock(), messages, "claude-sonnet-5")
+        _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5")
         assert False, "expected RuntimeError to propagate"
     except RuntimeError as exc:
         assert "network boom" in str(exc)
@@ -188,3 +188,49 @@ def test_build_client_succeeds_with_auth_token_only(monkeypatch):
     client = orchestrator_module._build_client()
 
     assert client is not None
+
+
+def test_build_retriever_returns_none_and_warns_when_unavailable(monkeypatch, capsys):
+    # RAG is additive -- a broken/missing DATABASE_URL shouldn't stop the
+    # rest of the orchestrator (live-data tools) from working.
+    def boom():
+        raise RuntimeError("DATABASE_URL not set")
+
+    monkeypatch.setattr(orchestrator_module, "Retriever", boom)
+
+    retriever = orchestrator_module._build_retriever()
+
+    assert retriever is None
+    assert "strategy corpus search unavailable" in capsys.readouterr().err
+
+
+def test_build_retriever_returns_instance_when_available(monkeypatch):
+    sentinel = object()
+    monkeypatch.setattr(orchestrator_module, "Retriever", lambda: sentinel)
+
+    assert orchestrator_module._build_retriever() is sentinel
+
+
+def test_run_tool_loop_passes_retriever_through_to_execute_tool(monkeypatch):
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        fake_response(
+            "tool_use",
+            [tool_use_block("toolu_1", "search_strategy_corpus", {"query": "differentials"})],
+        ),
+        fake_response("end_turn", [text_block("Here's what the corpus says.")]),
+    ]
+
+    received = {}
+
+    def fake_execute(name, tool_input, fpl_client, retriever):
+        received["retriever"] = retriever
+        return {"results": []}
+
+    monkeypatch.setattr(orchestrator_module, "execute_tool", fake_execute)
+
+    sentinel_retriever = object()
+    messages = [{"role": "user", "content": "differential captain advice?"}]
+    _run_tool_loop(client, MagicMock(), sentinel_retriever, messages, "claude-sonnet-5")
+
+    assert received["retriever"] is sentinel_retriever

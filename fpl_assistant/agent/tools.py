@@ -11,6 +11,7 @@ turn into a weird outbound request.
 
 from fpl_assistant.api.client import FPLAPIError, FPLClient
 from fpl_assistant.api import tools as fpl_tools
+from fpl_assistant.rag.retrieve import Retriever
 
 # FPL entity IDs are small positive integers in practice (low hundreds of
 # thousands at most). This bound is generous headroom, not a real limit --
@@ -94,6 +95,30 @@ TOOL_SCHEMAS = [
         "strict": True,
     },
     {
+        "name": "search_strategy_corpus",
+        "description": (
+            "Search grounded FPL strategy content (scoring rules, gameweek "
+            "strategy, captaincy/differential guidance) for judgment-based "
+            "questions -- e.g. 'should I take a hit for this transfer?' or "
+            "'is a differential captain worth it here?'. Returns relevant "
+            "excerpts to ground your reasoning, not a direct answer -- use "
+            "live-data tools alongside this for questions that also need "
+            "current squad/fixture/price facts."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "The strategy question or topic to search for",
+                },
+            },
+            "required": ["query"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+    {
         "name": "get_price_changes",
         "description": (
             "Get the biggest recent price risers and fallers across all FPL "
@@ -115,12 +140,21 @@ TOOL_SCHEMAS = [
 ]
 
 
-def execute_tool(name: str, tool_input: dict, client: FPLClient) -> dict:
+def execute_tool(
+    name: str, tool_input: dict, client: FPLClient, retriever: Retriever | None = None
+) -> dict:
     """Run one tool call and return a JSON-serializable result.
 
-    Never raises: validation and FPL API failures are caught and returned as
-    structured errors so the orchestrator can report them back to the model
-    as a tool_result with is_error=True, rather than crashing the loop.
+    Never raises: validation, FPL API, and corpus-search failures are caught
+    and returned as structured errors so the orchestrator can report them
+    back to the model as a tool_result with is_error=True, rather than
+    crashing the loop.
+
+    `retriever` is optional and may be None -- the RAG layer needs
+    DATABASE_URL configured (see ARCHITECTURE.md), which not every run of
+    the assistant will have set up; search_strategy_corpus degrades to a
+    tool error in that case rather than the whole orchestrator refusing to
+    start.
     """
     try:
         if name == "get_my_team":
@@ -139,6 +173,21 @@ def execute_tool(name: str, tool_input: dict, client: FPLClient) -> dict:
         if name == "get_player_stats":
             player_id = _validate_id(tool_input["player_id"], "player_id")
             return fpl_tools.get_player_stats(player_id, client=client)
+
+        if name == "search_strategy_corpus":
+            query = tool_input["query"]
+            if not isinstance(query, str) or not query.strip():
+                raise ToolValidationError("query must be a non-empty string")
+            if retriever is None:
+                return {
+                    "error": "Strategy corpus search is not configured "
+                    "(DATABASE_URL/RAG layer not set up -- see ARCHITECTURE.md)."
+                }
+            try:
+                results = retriever.search(query, limit=5)
+            except Exception as exc:  # noqa: BLE001 -- network/DB failures, not just ours
+                return {"error": f"Strategy corpus search failed: {exc}"}
+            return {"results": results}
 
         if name == "get_price_changes":
             limit = tool_input["limit"] if "limit" in tool_input else 10
