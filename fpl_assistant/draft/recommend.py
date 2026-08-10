@@ -1,0 +1,145 @@
+"""Compose valuation + VOR + simulation + constraints into the
+recommendation tool ARCHITECTURE.md section 5 specifies:
+
+    get_draft_recommendation(seed_position, league_size, current_roster,
+    drafted_players, max_per_club=3) -> ranked target list
+
+Covers both modes from ARCHITECTURE.md's "Two modes" section:
+- Pre-draft: current_roster and drafted_players empty -- one full
+  simulation from round 1, producing a round-by-round target list.
+- Pick-by-pick (live): current_roster/drafted_players reflect real state
+  so far -- resumes the simulation from the next round.
+
+v1 approximation, not a bug: your own team's future picks are modeled
+accurately (seeded with your real current_roster), but opponents are
+simulated anonymously -- every non-seed team starts each simulation run
+with an empty roster rather than its real partial squad, since
+drafted_players is just a flat set of player IDs with no per-manager
+ownership breakdown. ARCHITECTURE.md itself anticipates this ("handling
+when opponents deviate from the simulated assumptions"); real per-manager
+rosters could be reconstructed later from the confirmed
+draft.premierleague.com/api/league/{id}/element-status `owner` field if
+this needs to get more precise.
+"""
+
+import random
+
+from fpl_assistant.api.client import FPLClient
+from fpl_assistant.draft.constraints import (
+    DEFAULT_MAX_PER_CLUB,
+    SQUAD_SIZE,
+    SQUAD_SLOTS,
+    club_counts,
+    needed_positions,
+    position_counts,
+)
+from fpl_assistant.draft.simulate import (
+    pick_number_for_round,
+    players_available_before_pick,
+    simulate_draft,
+)
+from fpl_assistant.draft.vor import get_valuations_with_vor
+
+DEFAULT_TARGETS_PER_ROUND = 3
+
+
+def _resolve_roster(player_ids: list[int], pool_by_id: dict[int, dict]) -> list[dict]:
+    roster = []
+    for player_id in player_ids:
+        if player_id not in pool_by_id:
+            raise ValueError(f"current_roster contains unknown player_id: {player_id}")
+        roster.append(pool_by_id[player_id])
+    return roster
+
+
+def _validate_roster_legality(roster: list[dict], max_per_club: int) -> None:
+    if len(roster) > SQUAD_SIZE:
+        raise ValueError(f"current_roster has more than {SQUAD_SIZE} players ({len(roster)})")
+    counts = position_counts(roster)
+    for position, count in counts.items():
+        if count > SQUAD_SLOTS[position]:
+            raise ValueError(
+                f"current_roster has too many {position} players ({count} > {SQUAD_SLOTS[position]})"
+            )
+    for club, count in club_counts(roster).items():
+        if count > max_per_club:
+            raise ValueError(
+                f"current_roster has too many players from {club} ({count} > {max_per_club})"
+            )
+
+
+def get_draft_recommendation(
+    seed_position: int,
+    league_size: int,
+    current_roster: list[int] | None = None,
+    drafted_players: list[int] | None = None,
+    max_per_club: int = DEFAULT_MAX_PER_CLUB,
+    targets_per_round: int = DEFAULT_TARGETS_PER_ROUND,
+    client: FPLClient | None = None,
+    rng: random.Random | None = None,
+) -> list[dict]:
+    """Round-by-round draft targets for `seed_position`.
+
+    `current_roster` and `drafted_players` are player_id lists (not full
+    player dicts) -- current_roster is what *you've* drafted so far,
+    drafted_players is everyone's picks so far including your own.
+
+    Returns one entry per remaining round: {round, overall_pick, targets},
+    where targets is up to `targets_per_round` players (ranked by VOR)
+    among the positions your simulated roster still needs at that point,
+    predicted to still be available at that pick.
+    """
+    if not (1 <= seed_position <= league_size):
+        # Caught here with a clear message rather than left to surface as
+        # simulate_draft's more generic "initial_rosters team_index" error.
+        raise ValueError(
+            f"seed_position must be between 1 and league_size ({league_size}), got {seed_position}"
+        )
+
+    pool = get_valuations_with_vor(league_size, client=client)
+    pool_by_id = {p["player_id"]: p for p in pool}
+
+    current_roster_players = _resolve_roster(current_roster or [], pool_by_id)
+    _validate_roster_legality(current_roster_players, max_per_club)
+
+    drafted_player_ids = set(drafted_players or [])
+    drafted_player_ids.update(p["player_id"] for p in current_roster_players)
+
+    start_round = len(current_roster_players) + 1
+    if start_round > SQUAD_SIZE:
+        return []
+
+    trace = simulate_draft(
+        pool,
+        league_size,
+        max_per_club=max_per_club,
+        rounds=SQUAD_SIZE,
+        rng=rng,
+        initial_rosters={seed_position: current_roster_players},
+        drafted_player_ids=drafted_player_ids,
+        start_round=start_round,
+    )
+
+    my_future_picks = sorted(
+        (p for p in trace if p["team_index"] == seed_position),
+        key=lambda p: p["round"],
+    )
+
+    recommendations = []
+    roster_so_far = list(current_roster_players)
+    for pick in my_future_picks:
+        # players_available_before_pick only knows about picks recorded in
+        # `trace` -- players excluded via drafted_players (not on
+        # current_roster) never appear there at all, since they were
+        # filtered out of candidates before the simulation started. Must
+        # be excluded again here or they'd wrongly show up as "available".
+        available = players_available_before_pick(pool, trace, pick["overall_pick"])
+        available = [p for p in available if p["player_id"] not in drafted_player_ids]
+        wanted = needed_positions(roster_so_far)
+        targets = [p for p in available if p["position"] in wanted][:targets_per_round]
+        recommendations.append(
+            {"round": pick["round"], "overall_pick": pick["overall_pick"], "targets": targets}
+        )
+        roster_so_far.append(pool_by_id[pick["player_id"]])
+
+    return recommendations

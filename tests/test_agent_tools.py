@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 
 from fpl_assistant.agent.tools import execute_tool
 from fpl_assistant.api.client import FPLAPIError
+from fpl_assistant.draft import recommend as draft_recommend
 
 
 def test_execute_tool_rejects_negative_team_id():
@@ -171,6 +172,124 @@ def test_execute_tool_search_strategy_corpus_wraps_retriever_exceptions():
 
     assert "error" in result
     assert "connection refused" in result["error"]
+
+
+def test_execute_tool_get_draft_recommendation_success(monkeypatch):
+    captured = {}
+
+    def fake_recommend(seed_position, league_size, current_roster, drafted_players, max_per_club, client):
+        captured.update(
+            seed_position=seed_position,
+            league_size=league_size,
+            current_roster=current_roster,
+            drafted_players=drafted_players,
+            max_per_club=max_per_club,
+        )
+        return [{"round": 1, "overall_pick": 1, "targets": []}]
+
+    monkeypatch.setattr(draft_recommend, "get_draft_recommendation", fake_recommend)
+
+    result = execute_tool(
+        "get_draft_recommendation",
+        {"seed_position": 3, "league_size": 10, "current_roster": [], "drafted_players": [], "max_per_club": 3},
+        MagicMock(),
+    )
+
+    assert "error" not in result
+    assert result["recommendations"] == [{"round": 1, "overall_pick": 1, "targets": []}]
+    assert captured == {
+        "seed_position": 3,
+        "league_size": 10,
+        "current_roster": [],
+        "drafted_players": [],
+        "max_per_club": 3,
+    }
+
+
+def test_execute_tool_get_draft_recommendation_defaults_optional_fields(monkeypatch):
+    captured = {}
+
+    def fake_recommend(seed_position, league_size, current_roster, drafted_players, max_per_club, client):
+        captured.update(current_roster=current_roster, drafted_players=drafted_players, max_per_club=max_per_club)
+        return []
+
+    monkeypatch.setattr(draft_recommend, "get_draft_recommendation", fake_recommend)
+
+    result = execute_tool(
+        "get_draft_recommendation", {"seed_position": 1, "league_size": 8}, MagicMock()
+    )
+
+    assert "error" not in result
+    assert captured == {"current_roster": [], "drafted_players": [], "max_per_club": 3}
+
+
+def test_execute_tool_get_draft_recommendation_rejects_missing_required_fields():
+    result = execute_tool("get_draft_recommendation", {"league_size": 10}, MagicMock())
+    assert "error" in result
+    assert "seed_position" in result["error"]
+
+
+def test_execute_tool_get_draft_recommendation_rejects_non_list_current_roster():
+    result = execute_tool(
+        "get_draft_recommendation",
+        {"seed_position": 1, "league_size": 10, "current_roster": "not-a-list"},
+        MagicMock(),
+    )
+    assert "error" in result
+    assert "current_roster" in result["error"]
+
+
+def test_execute_tool_get_draft_recommendation_rejects_current_roster_with_non_integer_items():
+    result = execute_tool(
+        "get_draft_recommendation",
+        {"seed_position": 1, "league_size": 10, "current_roster": [1, "two", 3]},
+        MagicMock(),
+    )
+    assert "error" in result
+    assert "current_roster" in result["error"]
+
+
+def test_execute_tool_get_draft_recommendation_rejects_bool_in_current_roster():
+    # bool is a subclass of int -- must not sneak past the integer check.
+    result = execute_tool(
+        "get_draft_recommendation",
+        {"seed_position": 1, "league_size": 10, "current_roster": [1, True]},
+        MagicMock(),
+    )
+    assert "error" in result
+    assert "current_roster" in result["error"]
+
+
+def test_execute_tool_get_draft_recommendation_rejects_non_list_drafted_players():
+    result = execute_tool(
+        "get_draft_recommendation",
+        {"seed_position": 1, "league_size": 10, "drafted_players": {"not": "a list"}},
+        MagicMock(),
+    )
+    assert "error" in result
+    assert "drafted_players" in result["error"]
+
+
+def test_execute_tool_get_draft_recommendation_rejects_league_size_out_of_range():
+    result = execute_tool(
+        "get_draft_recommendation", {"seed_position": 1, "league_size": 1}, MagicMock()
+    )
+    assert "error" in result
+    assert "league_size" in result["error"]
+
+
+def test_execute_tool_get_draft_recommendation_wraps_domain_value_error(monkeypatch):
+    def fake_recommend(*args, **kwargs):
+        raise ValueError("seed_position must be between 1 and league_size (10), got 15")
+
+    monkeypatch.setattr(draft_recommend, "get_draft_recommendation", fake_recommend)
+
+    result = execute_tool(
+        "get_draft_recommendation", {"seed_position": 15, "league_size": 10}, MagicMock()
+    )
+
+    assert "error" in result
+    assert "seed_position must be between 1 and league_size" in result["error"]
 
 
 def test_execute_tool_search_strategy_corpus_success():

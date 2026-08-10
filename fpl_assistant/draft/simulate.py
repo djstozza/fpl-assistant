@@ -45,10 +45,19 @@ def simulate_draft(
     rounds: int = SQUAD_SIZE,
     top_k: int = DEFAULT_TOP_K,
     rng: random.Random | None = None,
+    initial_rosters: dict[int, list[dict]] | None = None,
+    drafted_player_ids: set[int] | None = None,
+    start_round: int = 1,
 ) -> list[dict]:
-    """Simulate a full snake draft. Returns one entry per completed pick, in
-    draft order: {overall_pick, round, team_index (1-indexed), player_id,
-    name, position, vor}.
+    """Simulate a snake draft from `start_round` through `rounds`. Returns
+    one entry per completed pick, in draft order: {overall_pick, round,
+    team_index (1-indexed), player_id, name, position, vor}.
+
+    `initial_rosters` ({team_index: [player, ...]}) and `drafted_player_ids`
+    let a caller resume mid-draft -- e.g. get_draft_recommendation seeds
+    the seed_position team's real roster so far. Rounds before
+    `start_round` are assumed already complete and reflected in that
+    state; overall_pick numbering accounts for them without re-simulating.
     """
     if league_size <= 0:
         raise ValueError(f"league_size must be positive, got {league_size}")
@@ -56,14 +65,24 @@ def simulate_draft(
         raise ValueError(f"rounds must be between 1 and {SQUAD_SIZE}, got {rounds}")
     if top_k < 1:
         raise ValueError(f"top_k must be at least 1, got {top_k}")
+    if not (1 <= start_round <= rounds):
+        raise ValueError(f"start_round must be between 1 and rounds ({rounds}), got {start_round}")
+    for team_index in initial_rosters or {}:
+        if not (1 <= team_index <= league_size):
+            raise ValueError(
+                f"initial_rosters team_index must be between 1 and {league_size}, got {team_index}"
+            )
 
     rng = rng or random.Random()
-    rosters: list[list[dict]] = [[] for _ in range(league_size)]
-    drafted_player_ids: set[int] = set()
+    initial_rosters = initial_rosters or {}
+    rosters: list[list[dict]] = [list(initial_rosters.get(i, [])) for i in range(1, league_size + 1)]
+    drafted_player_ids = set(drafted_player_ids or set())
+    for roster in rosters:
+        drafted_player_ids.update(p["player_id"] for p in roster)
     trace: list[dict] = []
 
-    overall_pick = 0
-    for round_number in range(1, rounds + 1):
+    overall_pick = (start_round - 1) * league_size
+    for round_number in range(start_round, rounds + 1):
         order = range(1, league_size + 1) if round_number % 2 == 1 else range(league_size, 0, -1)
         for team_index in order:
             overall_pick += 1

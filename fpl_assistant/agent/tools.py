@@ -11,6 +11,7 @@ turn into a weird outbound request.
 
 from fpl_assistant.api.client import FPLAPIError, FPLClient
 from fpl_assistant.api import tools as fpl_tools
+from fpl_assistant.draft import recommend as draft_recommend
 from fpl_assistant.rag.retrieve import Retriever
 
 # FPL entity IDs are small positive integers in practice (low hundreds of
@@ -137,6 +138,56 @@ TOOL_SCHEMAS = [
         },
         "strict": True,
     },
+    {
+        "name": "get_draft_recommendation",
+        "description": (
+            "Get round-by-round draft targets for a Fantasy Premier League "
+            "snake draft. Simulates the rest of the draft using "
+            "value-over-replacement rankings and returns 2-3 alternates per "
+            "remaining round at the positions your squad still needs, "
+            "predicted to still be available at that pick. Works both "
+            "pre-draft (leave current_roster and drafted_players empty) and "
+            "mid-draft (pass your squad so far and everyone's picks so far "
+            "to resume from the next round). Ask the user for seed_position "
+            "and league_size if you don't have them -- don't guess."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "seed_position": {
+                    "type": "integer",
+                    "description": "Your draft slot, 1-indexed (1 = first overall pick)",
+                },
+                "league_size": {
+                    "type": "integer",
+                    "description": "Number of teams/managers in the draft league",
+                },
+                "current_roster": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Player IDs you've already drafted, if mid-draft; empty for pre-draft",
+                },
+                "drafted_players": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Player IDs drafted by anyone so far (including yours), if mid-draft",
+                },
+                "max_per_club": {
+                    "type": "integer",
+                    "description": "Max players allowed from one club per squad, e.g. 3",
+                },
+            },
+            "required": [
+                "seed_position",
+                "league_size",
+                "current_roster",
+                "drafted_players",
+                "max_per_club",
+            ],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
 ]
 
 
@@ -194,6 +245,33 @@ def execute_tool(
             limit = _validate_int(limit, "limit", 1, 100)
             return fpl_tools.get_price_changes(client=client, limit=limit)
 
+        if name == "get_draft_recommendation":
+            seed_position = _validate_id(tool_input["seed_position"], "seed_position")
+            league_size = _validate_int(tool_input["league_size"], "league_size", 2, 20)
+            current_roster = tool_input["current_roster"] if "current_roster" in tool_input else []
+            drafted_players = (
+                tool_input["drafted_players"] if "drafted_players" in tool_input else []
+            )
+            max_per_club = tool_input["max_per_club"] if "max_per_club" in tool_input else 3
+            max_per_club = _validate_int(max_per_club, "max_per_club", 1, 15)
+            for field_name, value in [
+                ("current_roster", current_roster),
+                ("drafted_players", drafted_players),
+            ]:
+                if not isinstance(value, list) or not all(
+                    isinstance(x, int) and not isinstance(x, bool) for x in value
+                ):
+                    raise ToolValidationError(f"{field_name} must be a list of integers")
+            recommendations = draft_recommend.get_draft_recommendation(
+                seed_position,
+                league_size,
+                current_roster=current_roster,
+                drafted_players=drafted_players,
+                max_per_club=max_per_club,
+                client=client,
+            )
+            return {"recommendations": recommendations}
+
         raise ToolValidationError(f"Unknown tool: {name}")
 
     except ToolValidationError as exc:
@@ -202,3 +280,9 @@ def execute_tool(
         return {"error": f"FPL API request failed: {exc}"}
     except KeyError as exc:
         return {"error": f"Missing required field: {exc}"}
+    except ValueError as exc:
+        # get_draft_recommendation / simulate_draft raise clear ValueErrors
+        # for things schema validation can't catch (illegal roster
+        # composition, seed_position out of range for the given
+        # league_size, etc.) -- surface them as-is rather than crashing.
+        return {"error": str(exc)}
