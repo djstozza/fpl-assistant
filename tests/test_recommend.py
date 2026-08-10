@@ -184,6 +184,58 @@ def test_rejects_seed_position_below_one(monkeypatch):
         get_draft_recommendation(seed_position=0, league_size=4, client=MagicMock())
 
 
+def test_rejects_non_positive_league_size():
+    # Must not fall through to get_valuations_with_vor at all -- there's no
+    # pool patched here, so a pass would mean it actually tried a real
+    # network/DB call.
+    with pytest.raises(ValueError, match="league_size must be positive"):
+        get_draft_recommendation(seed_position=1, league_size=0, client=MagicMock())
+
+
+def test_league_size_error_takes_priority_over_seed_position(monkeypatch):
+    # With league_size=0, "seed_position must be between 1 and 0" would
+    # blame the wrong parameter -- league_size is the actual problem.
+    with pytest.raises(ValueError, match="league_size must be positive"):
+        get_draft_recommendation(seed_position=1, league_size=0, client=MagicMock())
+
+
+def test_rejects_non_positive_targets_per_round(monkeypatch):
+    pool = build_pool(league_size=4)
+    patch_pool(monkeypatch, pool)
+
+    with pytest.raises(ValueError, match="targets_per_round must be at least 1"):
+        get_draft_recommendation(
+            seed_position=1, league_size=4, targets_per_round=0, client=MagicMock()
+        )
+
+
+def test_negative_targets_per_round_rejected_not_silently_sliced(monkeypatch):
+    # Regression: targets[:targets_per_round] with a negative value would
+    # otherwise silently mean "all but the last N" (Python slice
+    # semantics), not "give me fewer targets" -- must be a clear error.
+    pool = build_pool(league_size=4)
+    patch_pool(monkeypatch, pool)
+
+    with pytest.raises(ValueError, match="targets_per_round must be at least 1"):
+        get_draft_recommendation(
+            seed_position=1, league_size=4, targets_per_round=-1, client=MagicMock()
+        )
+
+
+def test_rejects_duplicate_player_id_in_current_roster(monkeypatch):
+    pool = build_pool(league_size=4)
+    patch_pool(monkeypatch, pool)
+    some_id = pool[0]["player_id"]
+
+    with pytest.raises(ValueError, match="duplicate player_id"):
+        get_draft_recommendation(
+            seed_position=1,
+            league_size=4,
+            current_roster=[some_id, some_id],
+            client=MagicMock(),
+        )
+
+
 def test_rejects_current_roster_larger_than_squad_size(monkeypatch):
     pool = build_pool(league_size=1)
     patch_pool(monkeypatch, pool)

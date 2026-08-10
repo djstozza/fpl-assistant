@@ -89,17 +89,32 @@ def get_draft_recommendation(
     among the positions your simulated roster still needs at that point,
     predicted to still be available at that pick.
     """
+    # Checked before seed_position: with league_size<=0, "seed_position
+    # must be between 1 and 0" blames the wrong parameter -- league_size
+    # is the actual problem and deserves its own clear message.
+    if league_size <= 0:
+        raise ValueError(f"league_size must be positive, got {league_size}")
     if not (1 <= seed_position <= league_size):
         # Caught here with a clear message rather than left to surface as
         # simulate_draft's more generic "initial_rosters team_index" error.
         raise ValueError(
             f"seed_position must be between 1 and league_size ({league_size}), got {seed_position}"
         )
+    if targets_per_round < 1:
+        # Not just a sanity bound: targets[:targets_per_round] with a
+        # negative value would silently slice off the *last* N targets
+        # instead of erroring (Python list-slice semantics), not "give me
+        # -N targets" as a caller might assume.
+        raise ValueError(f"targets_per_round must be at least 1, got {targets_per_round}")
+
+    current_roster = current_roster or []
+    if len(current_roster) != len(set(current_roster)):
+        raise ValueError("current_roster contains duplicate player_id")
 
     pool = get_valuations_with_vor(league_size, client=client)
     pool_by_id = {p["player_id"]: p for p in pool}
 
-    current_roster_players = _resolve_roster(current_roster or [], pool_by_id)
+    current_roster_players = _resolve_roster(current_roster, pool_by_id)
     _validate_roster_legality(current_roster_players, max_per_club)
 
     drafted_player_ids = set(drafted_players or [])

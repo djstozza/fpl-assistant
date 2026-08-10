@@ -38,3 +38,20 @@ def test_log_never_raises_on_write_failure(tmp_path, monkeypatch, capsys):
     logger.log(question="q", tool_calls=[], final_answer="a")  # must not raise
 
     assert "failed to log interaction" in capsys.readouterr().err
+
+
+def test_log_never_raises_on_non_serializable_content(tmp_path, capsys):
+    # Shouldn't happen given execute_tool's JSON-safe contract, but the
+    # docstring promises "never raises" unconditionally -- a set (or any
+    # other non-JSON type) sneaking into a tool result must degrade the
+    # same way a disk failure does, not crash the chat.
+    logger = InteractionLogger(path=tmp_path / "interactions.jsonl")
+
+    logger.log(
+        question="q",
+        tool_calls=[{"tool": "x", "input": {}, "result": {"bad": {1, 2, 3}}}],
+        final_answer="a",
+    )
+
+    assert "failed to log interaction" in capsys.readouterr().err
+    assert logger.path.read_text() == ""  # nothing partial was written

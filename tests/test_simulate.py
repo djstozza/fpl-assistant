@@ -198,6 +198,95 @@ def test_simulate_draft_rejects_top_k_less_than_one():
         simulate_draft([], league_size=2, rounds=1, top_k=0)
 
 
+# -- simulate_draft: resuming mid-draft (initial_rosters/start_round) ------
+
+
+def test_simulate_draft_start_round_offsets_overall_pick_numbering():
+    pool = build_abundant_pool(league_size=4)
+
+    # Resuming at round 3 in a 4-team league: 2 full rounds (8 picks)
+    # already happened, so the first new pick must be overall_pick 9.
+    trace = simulate_draft(pool, league_size=4, rounds=15, start_round=3, rng=random.Random(1))
+
+    assert trace[0]["overall_pick"] == 9
+    assert trace[0]["round"] == 3
+    assert len(trace) == 4 * 13  # rounds 3..15 inclusive
+
+
+def test_simulate_draft_initial_rosters_seed_is_never_redrafted():
+    pool = build_abundant_pool(league_size=2)
+    seeded_player = pool[0]
+
+    trace = simulate_draft(
+        pool,
+        league_size=2,
+        rounds=15,
+        start_round=2,
+        initial_rosters={1: [seeded_player]},
+        rng=random.Random(2),
+    )
+
+    drafted_ids = {p["player_id"] for p in trace}
+    assert seeded_player["player_id"] not in drafted_ids
+
+
+def test_simulate_draft_initial_rosters_counts_toward_positional_slots():
+    # Team 1 already has both GKP slots filled via initial_rosters -- it
+    # must never be given a 3rd GKP by the simulation.
+    pool = build_abundant_pool(league_size=2)
+    gkps = [p for p in pool if p["position"] == "GKP"]
+
+    trace = simulate_draft(
+        pool,
+        league_size=2,
+        rounds=15,
+        start_round=2,
+        initial_rosters={1: gkps[:2]},
+        rng=random.Random(3),
+    )
+
+    team1_gkp_picks = [p for p in trace if p["team_index"] == 1 and p["position"] == "GKP"]
+    assert team1_gkp_picks == []
+
+
+def test_simulate_draft_drafted_player_ids_excludes_players_with_no_roster_owner():
+    # A player excluded via drafted_player_ids alone (not attached to any
+    # initial_rosters entry) must still never be drafted by anyone -- this
+    # models "someone else already took this player" without needing to
+    # know which team took them.
+    pool = build_abundant_pool(league_size=2)
+    already_gone = pool[0]
+
+    trace = simulate_draft(
+        pool,
+        league_size=2,
+        rounds=15,
+        drafted_player_ids={already_gone["player_id"]},
+        rng=random.Random(4),
+    )
+
+    drafted_ids = {p["player_id"] for p in trace}
+    assert already_gone["player_id"] not in drafted_ids
+
+
+def test_simulate_draft_rejects_start_round_greater_than_rounds():
+    with pytest.raises(ValueError, match="start_round"):
+        simulate_draft([], league_size=2, rounds=5, start_round=6)
+
+
+def test_simulate_draft_rejects_start_round_less_than_one():
+    with pytest.raises(ValueError, match="start_round"):
+        simulate_draft([], league_size=2, rounds=5, start_round=0)
+
+
+def test_simulate_draft_rejects_initial_rosters_team_index_out_of_range():
+    with pytest.raises(ValueError, match="initial_rosters"):
+        simulate_draft([], league_size=4, rounds=1, initial_rosters={5: []})
+
+    with pytest.raises(ValueError, match="initial_rosters"):
+        simulate_draft([], league_size=4, rounds=1, initial_rosters={0: []})
+
+
 # -- players_available_before_pick ------------------------------------------
 
 

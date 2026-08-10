@@ -38,5 +38,9 @@ class InteractionLogger:
         try:
             with self.path.open("a") as f:
                 f.write(json.dumps(entry) + "\n")
-        except OSError as exc:
+        except (OSError, TypeError, ValueError) as exc:
+            # OSError: disk/permission failures. TypeError/ValueError:
+            # json.dumps on non-serializable content -- shouldn't happen
+            # given execute_tool's JSON-safe contract, but "never raises"
+            # has to actually mean never, not just "never for disk errors".
             print(f"Note: failed to log interaction ({exc}).", file=sys.stderr)
