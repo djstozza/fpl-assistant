@@ -60,7 +60,13 @@ get_price_changes() -> recent/predicted price movements
   - Anything involving in-progress (not-yet-finalized) transfers for the current gameweek
   - Any write action — setting captain, making transfers via the API (must match the authenticated manager ID)
 - **v1 scope**: build read-only features (squad viewing, fixture analysis, transfer *suggestions*) using only the public team-ID endpoints — no auth needed. Treat "assistant executes transfers/captain changes on your behalf" as a stretch goal requiring login.
-- **Draft API caveat**: FPL Draft (the mode the draft-recommendation engine targets) runs on a separate backend at `draft.premierleague.com`, not the classic-game API above. Its public/private endpoint split hasn't been confirmed here — research this specifically when starting the draft tool (good first task to hand Claude Code).
+- **Draft API (confirmed 2026-08-10)**: FPL Draft (the mode the draft-recommendation engine targets) runs on a separate backend at `draft.premierleague.com/api/`, not the classic-game API above. Confirmed by direct testing against a live league — no authentication required for any of these:
+  - `bootstrap-static` — draft-specific player data (includes `draft_rank`)
+  - `game` — overall draft game state (`current_event`, `processing_status`, `waivers_processed`)
+  - `league/{league_id}/details` — league metadata (`draft_dt`, `draft_status`: pre/in-progress/done, `order_method`) and `league_entries` (manager names mapped to entry IDs)
+  - `league/{league_id}/element-status` — per-player status for the whole player pool: `status` (`"a"` = available) and `owner` (entry ID if drafted, `null` if not). This is the ground-truth source for `drafted_players` in the recommendation engine.
+  - `draft/{league_id}/choices` — pick-by-pick feed (`choices` array; empty pre-draft), for live ordering of who picked what during an active draft, as opposed to the `element-status` snapshot.
+  - **Design implication**: draft team tracking can be pure polling against `element-status`/`choices` on an interval during a live draft — no manual tracking fallback or auth flow needed.
 
 ### 5. Draft recommendation engine
 New tool category, not a new subsystem — plugs into the orchestrator like the FPL API tools.
