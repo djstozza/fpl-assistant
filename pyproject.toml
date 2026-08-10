@@ -14,6 +14,7 @@ dependencies = [
 [project.scripts]
 fpl-assistant = "fpl_assistant.cli:main"
 fpl-assistant-ingest = "fpl_assistant.rag.ingest:main"
+fpl-assistant-eval = "fpl_assistant.eval.runner:main"
 
 [project.optional-dependencies]
 dev = [

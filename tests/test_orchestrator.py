@@ -234,3 +234,92 @@ def test_run_tool_loop_passes_retriever_through_to_execute_tool(monkeypatch):
     _run_tool_loop(client, MagicMock(), sentinel_retriever, messages, "claude-sonnet-5")
 
     assert received["retriever"] is sentinel_retriever
+
+
+def test_run_tool_loop_records_trace_when_provided(monkeypatch):
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        fake_response(
+            "tool_use", [tool_use_block("toolu_1", "get_price_changes", {"limit": 5})]
+        ),
+        fake_response("end_turn", [text_block("done")]),
+    ]
+    monkeypatch.setattr(
+        orchestrator_module,
+        "execute_tool",
+        lambda name, tool_input, fpl_client, retriever: {"risers": [], "fallers": []},
+    )
+
+    trace: list = []
+    messages = [{"role": "user", "content": "who's rising?"}]
+    _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5", trace)
+
+    assert trace == [
+        {"tool": "get_price_changes", "input": {"limit": 5}, "result": {"risers": [], "fallers": []}}
+    ]
+
+
+def test_run_tool_loop_trace_defaults_to_none_without_crashing(monkeypatch):
+    client = MagicMock()
+    client.messages.create.side_effect = [
+        fake_response(
+            "tool_use", [tool_use_block("toolu_1", "get_price_changes", {"limit": 5})]
+        ),
+        fake_response("end_turn", [text_block("done")]),
+    ]
+    monkeypatch.setattr(
+        orchestrator_module,
+        "execute_tool",
+        lambda name, tool_input, fpl_client, retriever: {"risers": [], "fallers": []},
+    )
+
+    messages = [{"role": "user", "content": "who's rising?"}]
+    # No trace argument at all -- must behave exactly as before this param existed.
+    reply = _run_tool_loop(client, MagicMock(), MagicMock(), messages, "claude-sonnet-5")
+
+    assert reply == "done"
+
+
+def test_orchestrator_send_populates_last_tool_calls_and_logs_interaction(monkeypatch):
+    monkeypatch.setattr(orchestrator_module, "_build_client", lambda: MagicMock())
+    monkeypatch.setattr(orchestrator_module, "_build_retriever", lambda: MagicMock())
+    monkeypatch.setattr(orchestrator_module, "FPLClient", MagicMock)
+    fake_logger = MagicMock()
+    monkeypatch.setattr(orchestrator_module, "InteractionLogger", lambda: fake_logger)
+
+    recorded_call = {"tool": "get_my_team", "input": {"team_id": 1}, "result": {"ok": True}}
+
+    def fake_run_tool_loop(client, fpl_client, retriever, messages, model, trace):
+        trace.append(recorded_call)
+        return "final answer"
+
+    monkeypatch.setattr(orchestrator_module, "_run_tool_loop", fake_run_tool_loop)
+
+    orchestrator = orchestrator_module.Orchestrator()
+    reply = orchestrator.send("hello")
+
+    assert reply == "final answer"
+    assert orchestrator.last_tool_calls == [recorded_call]
+    fake_logger.log.assert_called_once_with(
+        question="hello", tool_calls=[recorded_call], final_answer="final answer"
+    )
+
+
+def test_orchestrator_send_logs_even_with_no_tool_calls(monkeypatch):
+    monkeypatch.setattr(orchestrator_module, "_build_client", lambda: MagicMock())
+    monkeypatch.setattr(orchestrator_module, "_build_retriever", lambda: MagicMock())
+    monkeypatch.setattr(orchestrator_module, "FPLClient", MagicMock)
+    fake_logger = MagicMock()
+    monkeypatch.setattr(orchestrator_module, "InteractionLogger", lambda: fake_logger)
+    monkeypatch.setattr(
+        orchestrator_module,
+        "_run_tool_loop",
+        lambda client, fpl_client, retriever, messages, model, trace: "no tools needed",
+    )
+
+    orchestrator = orchestrator_module.Orchestrator()
+    orchestrator.send("what is FPL?")
+
+    fake_logger.log.assert_called_once_with(
+        question="what is FPL?", tool_calls=[], final_answer="no tools needed"
+    )

@@ -21,6 +21,7 @@ import anthropic
 
 from fpl_assistant.agent.tools import TOOL_SCHEMAS, execute_tool
 from fpl_assistant.api.client import FPLClient
+from fpl_assistant.eval.interaction_log import InteractionLogger
 from fpl_assistant.rag.retrieve import Retriever
 
 DEFAULT_MODEL = "claude-sonnet-5"
@@ -84,8 +85,15 @@ def _run_tool_loop(
     retriever: Retriever | None,
     messages: list,
     model: str,
+    trace: list | None = None,
 ) -> str:
-    """Run the tool-calling loop for one user turn; returns Claude's final text."""
+    """Run the tool-calling loop for one user turn; returns Claude's final text.
+
+    If `trace` is passed, each tool call made during this turn is appended
+    to it as {"tool": name, "input": ..., "result": ...} -- used by
+    Orchestrator.send() to log the interaction (ARCHITECTURE.md section 6)
+    and by the eval harness to check which tools actually got used.
+    """
     for _ in range(MAX_TOOL_ITERATIONS):
         response = client.messages.create(
             model=model,
@@ -105,6 +113,8 @@ def _run_tool_loop(
             if block.type != "tool_use":
                 continue
             result = execute_tool(block.name, block.input, fpl_client, retriever)
+            if trace is not None:
+                trace.append({"tool": block.name, "input": block.input, "result": result})
             tool_results.append(
                 {
                     "type": "tool_result",
@@ -126,12 +136,17 @@ class Orchestrator:
         self.client = _build_client()
         self.fpl_client = FPLClient()
         self.retriever = _build_retriever()
+        self.logger = InteractionLogger()
         self.model = model
         self.messages: list = []
+        self.last_tool_calls: list = []
 
     def send(self, user_message: str) -> str:
         self.messages.append({"role": "user", "content": user_message})
+        trace: list = []
         reply = _run_tool_loop(
-            self.client, self.fpl_client, self.retriever, self.messages, self.model
+            self.client, self.fpl_client, self.retriever, self.messages, self.model, trace
         )
+        self.last_tool_calls = trace
+        self.logger.log(question=user_message, tool_calls=trace, final_answer=reply)
         return reply
