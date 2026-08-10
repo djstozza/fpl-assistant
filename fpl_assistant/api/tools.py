@@ -9,7 +9,7 @@ v1 scope: read-only, public team-ID endpoints only. Anything needing login
 guessed at -- see the auth notes in ARCHITECTURE.md.
 """
 
-from fpl_assistant.api.client import FPLClient
+from fpl_assistant.api.client import FPLAPIError, FPLClient
 
 POSITIONS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 
@@ -42,7 +42,27 @@ def get_my_team(team_id: int, client: FPLClient | None = None) -> dict:
 
     entry = client.get_entry(team_id)
     event = entry.get("current_event") or _current_event(bootstrap)
-    picks_data = client.get_entry_picks(team_id, event)
+    try:
+        picks_data = client.get_entry_picks(team_id, event)
+    except FPLAPIError as exc:
+        if exc.status_code != 404:
+            raise
+        # A valid team (get_entry already succeeded) with no picks for this
+        # gameweek yet -- most commonly pre-season, before the manager has
+        # set a squad for the new season. Real gap this closes: this used
+        # to surface as a raw "FPL API request failed: ...404..." tool
+        # error instead of an answerable result.
+        return {
+            "team_id": team_id,
+            "team_name": entry.get("name"),
+            "event": event,
+            "squad": [],
+            "bank": None,
+            "squad_value": None,
+            "transfers_made_this_event": None,
+            "transfer_cost_this_event": None,
+            "note": f"No squad set for gameweek {event} yet -- this team hasn't picked a squad for it.",
+        }
 
     squad = []
     for pick in picks_data["picks"]:

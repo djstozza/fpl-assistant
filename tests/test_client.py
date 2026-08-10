@@ -45,6 +45,16 @@ def test_get_raises_on_non_200(client):
 
 
 @responses.activate
+def test_get_raises_fplapierror_with_status_code_for_http_errors(client):
+    responses.add(responses.GET, f"{BASE_URL}/entry/999/", json={"detail": "Not found"}, status=404)
+
+    with pytest.raises(FPLAPIError) as exc_info:
+        client.get_entry(999)
+
+    assert exc_info.value.status_code == 404
+
+
+@responses.activate
 def test_get_raises_fplapierror_on_connection_failure(client):
     responses.add(
         responses.GET,
@@ -54,6 +64,23 @@ def test_get_raises_fplapierror_on_connection_failure(client):
 
     with pytest.raises(FPLAPIError):
         client.get_entry(12345)
+
+
+@responses.activate
+def test_get_raises_fplapierror_with_no_status_code_for_connection_failure(client):
+    # Distinguishes "no response at all" (network/DNS/timeout) from an
+    # actual HTTP error status -- callers use this to tell "the server
+    # said no" apart from "we couldn't even reach the server".
+    responses.add(
+        responses.GET,
+        f"{BASE_URL}/entry/12345/",
+        body=requests.exceptions.ConnectionError("connection refused"),
+    )
+
+    with pytest.raises(FPLAPIError) as exc_info:
+        client.get_entry(12345)
+
+    assert exc_info.value.status_code is None
 
 
 @responses.activate

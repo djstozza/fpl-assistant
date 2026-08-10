@@ -18,7 +18,14 @@ STATIC_TTL_SECONDS = 60 * 60
 
 
 class FPLAPIError(RuntimeError):
-    pass
+    def __init__(self, message: str, status_code: int | None = None):
+        super().__init__(message)
+        # None for connection-level failures (no response at all) --
+        # distinguishes "this specific team/gameweek combo doesn't exist
+        # yet" (404) from a network/DNS/timeout failure, which callers may
+        # want to handle differently (see api/tools.py's preseason
+        # picks-not-set-yet handling).
+        self.status_code = status_code
 
 
 class FPLClient:
@@ -33,7 +40,10 @@ class FPLClient:
         except requests.exceptions.RequestException as exc:
             raise FPLAPIError(f"GET {url} failed: {exc}") from exc
         if response.status_code != 200:
-            raise FPLAPIError(f"GET {url} failed: {response.status_code} {response.text[:200]}")
+            raise FPLAPIError(
+                f"GET {url} failed: {response.status_code} {response.text[:200]}",
+                status_code=response.status_code,
+            )
         return response.json()
 
     # -- cached, slow-changing data -----------------------------------

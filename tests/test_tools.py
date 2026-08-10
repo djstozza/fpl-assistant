@@ -1,6 +1,7 @@
 from unittest.mock import MagicMock
 
 from fpl_assistant.api import tools
+from fpl_assistant.api.client import FPLAPIError
 
 
 def make_mock_client(bootstrap_static, entry=None, picks=None, fixtures=None, element_summary=None):
@@ -43,6 +44,49 @@ def test_get_my_team_falls_back_to_bootstrap_when_entry_has_no_current_event(boo
 
     # bootstrap_static fixture has event id=2 marked is_current
     assert result["event"] == 2
+
+
+def test_get_my_team_handles_no_picks_yet_for_gameweek_gracefully(bootstrap_static):
+    # Real scenario: pre-season, before the manager has set a squad for
+    # the new season -- the FPL API 404s on picks for a valid team. Used
+    # to surface as a raw "FPL API request failed" tool error.
+    client = make_mock_client(bootstrap_static)
+    client.get_entry_picks.side_effect = FPLAPIError("not found", status_code=404)
+
+    result = tools.get_my_team(12345, client=client)
+
+    assert "error" not in result
+    assert result["team_name"] == "Test Team"
+    assert result["squad"] == []
+    assert result["bank"] is None
+    assert result["squad_value"] is None
+    assert "No squad set" in result["note"]
+
+
+def test_get_my_team_reraises_non_404_fplapierror(bootstrap_static):
+    # A 500, a network failure, etc. is a real problem, not "no squad set
+    # yet" -- must not be swallowed the same way.
+    client = make_mock_client(bootstrap_static)
+    client.get_entry_picks.side_effect = FPLAPIError("server error", status_code=500)
+
+    try:
+        tools.get_my_team(12345, client=client)
+        assert False, "expected FPLAPIError to propagate"
+    except FPLAPIError as exc:
+        assert exc.status_code == 500
+
+
+def test_get_my_team_reraises_fplapierror_with_no_status_code(bootstrap_static):
+    # A connection failure (status_code=None) is also a real problem, not
+    # the "no picks yet" case, which is specifically status_code == 404.
+    client = make_mock_client(bootstrap_static)
+    client.get_entry_picks.side_effect = FPLAPIError("connection refused")
+
+    try:
+        tools.get_my_team(12345, client=client)
+        assert False, "expected FPLAPIError to propagate"
+    except FPLAPIError as exc:
+        assert exc.status_code is None
 
 
 def test_get_fixtures_filters_to_owned_clubs_and_window(bootstrap_static):
