@@ -1,12 +1,13 @@
 """Snake-draft simulation (ARCHITECTURE.md section 5, step 3).
 
-Every team (including "you") is picked for identically here -- randomly
-among the top `top_k` VOR-ranked legal candidates for that team's roster
-so far, modeling "roughly by VOR ranking plus some randomness to model
-human unpredictability" per the architecture doc. Which picks are "yours"
-is a property of *interpreting* the resulting trace (see
-pick_number_for_round / players_available_before_pick), not something the
-simulation logic itself needs to special-case.
+Every team (including "you") is picked for identically here -- among the
+top `top_k` VOR-ranked legal candidates for that team's roster so far,
+weighted by a softmax over VOR (see _weighted_pick) rather than picked
+uniformly at random, modeling "roughly by VOR ranking plus some
+randomness to model human unpredictability" per the architecture doc.
+Which picks are "yours" is a property of *interpreting* the resulting
+trace (see pick_number_for_round / players_available_before_pick), not
+something the simulation logic itself needs to special-case.
 
 Requires `player_pool` to already be VOR-sorted descending (as returned by
 fpl_assistant.draft.vor.get_valuations_with_vor) -- filtering preserves
@@ -14,11 +15,43 @@ input order rather than re-sorting on every pick, since re-sorting a
 ~570-player pool on every one of ~150 picks would be pure waste.
 """
 
+import math
 import random
 
 from fpl_assistant.draft.constraints import DEFAULT_MAX_PER_CLUB, SQUAD_SIZE, filter_available
 
 DEFAULT_TOP_K = 5
+DEFAULT_TEMPERATURE = 15.0
+
+
+def _weighted_pick(rng: random.Random, candidates: list[dict], temperature: float) -> dict:
+    """Pick one candidate with probability proportional to
+    exp(vor / temperature) (softmax over VOR, numerically stabilized by
+    subtracting the max before exponentiating).
+
+    Uniform-random-among-top-K couldn't distinguish "a runaway #1 with a
+    huge VOR lead" from "several closely-bunched options" -- verified
+    live that it left Haaland (VOR 203, nearest rival 145) still
+    available at pick 5 in ~40% of simulated drafts, which isn't
+    realistic; a lead that size should make him a near-certain first
+    pick. Softmax fixes that: a big VOR gap concentrates probability on
+    the leader, while a small gap between candidates stays close to a
+    genuine coin flip.
+
+    High-variance candidates (vor=None) get zero weight; if every
+    candidate in the slice is high-variance, falls back to a uniform
+    choice among them since there's no VOR signal to weight by at all.
+    """
+    numeric_vors = [c["vor"] for c in candidates if c["vor"] is not None]
+    if not numeric_vors:
+        return rng.choice(candidates)
+
+    max_vor = max(numeric_vors)
+    weights = [
+        math.exp((c["vor"] - max_vor) / temperature) if c["vor"] is not None else 0.0
+        for c in candidates
+    ]
+    return rng.choices(candidates, weights=weights, k=1)[0]
 
 
 def pick_number_for_round(seed_position: int, round_number: int, league_size: int) -> int:
@@ -44,6 +77,7 @@ def simulate_draft(
     max_per_club: int = DEFAULT_MAX_PER_CLUB,
     rounds: int = SQUAD_SIZE,
     top_k: int = DEFAULT_TOP_K,
+    temperature: float = DEFAULT_TEMPERATURE,
     rng: random.Random | None = None,
     initial_rosters: dict[int, list[dict]] | None = None,
     drafted_player_ids: set[int] | None = None,
@@ -65,6 +99,8 @@ def simulate_draft(
         raise ValueError(f"rounds must be between 1 and {SQUAD_SIZE}, got {rounds}")
     if top_k < 1:
         raise ValueError(f"top_k must be at least 1, got {top_k}")
+    if temperature <= 0:
+        raise ValueError(f"temperature must be positive, got {temperature}")
     if not (1 <= start_round <= rounds):
         raise ValueError(f"start_round must be between 1 and rounds ({rounds}), got {start_round}")
     for team_index in initial_rosters or {}:
@@ -93,7 +129,7 @@ def simulate_draft(
                 # shouldn't happen against the real ~570-player pool within
                 # 15 rounds, but a small/adversarial pool shouldn't crash.
                 continue
-            pick = rng.choice(candidates[:top_k])
+            pick = _weighted_pick(rng, candidates[:top_k], temperature)
             roster.append(pick)
             drafted_player_ids.add(pick["player_id"])
             trace.append(

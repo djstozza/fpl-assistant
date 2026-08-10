@@ -150,8 +150,9 @@ def test_simulate_draft_top_k_1_is_deterministic_greedy_by_vor():
     trace_a = simulate_draft(pool, league_size=2, rounds=3, top_k=1)
     trace_b = simulate_draft(pool, league_size=2, rounds=3, top_k=1)
 
-    # No rng seed needed: top_k=1 leaves rng.choice nothing to randomize
-    # over, so both runs must be identical.
+    # No rng seed needed: top_k=1 leaves _weighted_pick's candidate slice
+    # with a single element, so both runs must be identical regardless of
+    # weighting.
     assert trace_a == trace_b
 
 
@@ -162,6 +163,67 @@ def test_simulate_draft_seeded_rng_is_reproducible():
     trace_b = simulate_draft(pool, league_size=3, rounds=5, rng=random.Random(42))
 
     assert trace_a == trace_b
+
+
+def test_simulate_draft_runaway_leader_is_picked_almost_every_time():
+    # Regression for the uniform-among-top-K bug: a candidate with a huge
+    # VOR lead over the rest of the pool should be picked essentially
+    # every time it's the first pick of a draft, not ~20% of the time
+    # just because it happened to be "one of the top 5" -- verified live
+    # this was leaving a real runaway #1 (Haaland, VOR 203 vs a 145
+    # runner-up) still available at pick 5 in ~40% of simulated drafts.
+    pool = build_abundant_pool(league_size=2)
+    runaway = dict(pool[0])
+    runaway["vor"] = 1000  # miles ahead of everyone else in the pool
+    pool[0] = runaway
+
+    picked_first = 0
+    trials = 200
+    for seed in range(trials):
+        trace = simulate_draft(pool, league_size=2, rounds=1, rng=random.Random(seed))
+        if trace[0]["player_id"] == runaway["player_id"]:
+            picked_first += 1
+
+    assert picked_first / trials > 0.95
+
+
+def test_simulate_draft_closely_bunched_candidates_stay_genuinely_mixed():
+    # The flip side: candidates within a small VOR margin of each other
+    # should still show real variation across trials, not collapse to
+    # deterministically picking whichever one is ranked marginally higher.
+    pool = build_abundant_pool(league_size=2)
+    gkps = [p for p in pool if p["position"] == "GKP"]
+    # Make the top 3 GKP candidates nearly tied in VOR (100, 99.5, 99).
+    for i, p in enumerate(gkps[:3]):
+        p["vor"] = 100 - i * 0.5
+
+    picked_ids = set()
+    for seed in range(50):
+        trace = simulate_draft(pool, league_size=2, rounds=1, rng=random.Random(seed))
+        gkp_pick = next((p for p in trace if p["position"] == "GKP"), None)
+        if gkp_pick:
+            picked_ids.add(gkp_pick["player_id"])
+
+    assert len(picked_ids) > 1
+
+
+def test_weighted_pick_falls_back_to_uniform_when_all_candidates_are_high_variance():
+    from fpl_assistant.draft.simulate import _weighted_pick
+
+    candidates = [player(1, "A", "GKP", "Arsenal", None), player(2, "B", "GKP", "Chelsea", None)]
+
+    picked_ids = {_weighted_pick(random.Random(seed), candidates, temperature=15.0)["player_id"] for seed in range(30)}
+
+    # With no VOR signal at all, both must remain reachable -- confirms
+    # this doesn't silently always pick the first one in the list.
+    assert picked_ids == {1, 2}
+
+
+def test_simulate_draft_rejects_non_positive_temperature():
+    with pytest.raises(ValueError, match="temperature"):
+        simulate_draft([], league_size=2, rounds=1, temperature=0)
+    with pytest.raises(ValueError, match="temperature"):
+        simulate_draft([], league_size=2, rounds=1, temperature=-5)
 
 
 def test_simulate_draft_handles_small_pool_without_crashing():
