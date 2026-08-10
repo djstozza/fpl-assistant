@@ -1,11 +1,11 @@
 """Representative question set for the eval harness (ARCHITECTURE.md
-section 6). Each case checks *tool usage* -- does the assistant reach for
-the right grounding mechanism (or correctly avoid an unrelated one) --
-not answer prose quality. That's a deliberate v1 scope decision: judging
-whether an answer "sounds right" needs an LLM-as-judge, which is worth
-building once there's a baseline of real logged interactions
-(fpl_assistant/eval/interaction_log.py) to write a judge rubric from,
-not invented up front against zero real usage data.
+section 6). Each case here checks *tool usage* -- does the assistant
+reach for the right grounding mechanism (or correctly avoid an unrelated
+one). Content-level grounding (does the final answer's actual claims
+match what the tools returned) is a separate, opt-in check -- see
+fpl_assistant/eval/judge.py and runner.py's --judge flag -- since it
+costs a second real API call per case and doesn't need its own dataset;
+it judges whatever question/tool_calls/answer it's given.
 
 IDs are real, confirmed-live values (not guessed) so a run is
 deterministic instead of depending on the model asking for one:

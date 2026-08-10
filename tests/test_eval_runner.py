@@ -1,4 +1,7 @@
-from fpl_assistant.eval.runner import score_case
+from unittest.mock import MagicMock
+
+import fpl_assistant.eval.runner as runner_module
+from fpl_assistant.eval.runner import run_eval, score_case
 
 
 def tool_call(name, result=None):
@@ -74,3 +77,66 @@ def test_score_case_records_the_answer_and_called_tools():
 
     assert result["answer"] == "final text"
     assert result["called_tools"] == ["get_fixtures", "get_my_team"]
+
+
+def _fake_orchestrator(answer="an answer", tool_calls=None):
+    orchestrator = MagicMock()
+    orchestrator.send.return_value = answer
+    orchestrator.last_tool_calls = tool_calls or []
+    return orchestrator
+
+
+def test_run_eval_does_not_call_judge_by_default(monkeypatch):
+    fake_orchestrator = _fake_orchestrator()
+    monkeypatch.setattr(runner_module, "Orchestrator", lambda model: fake_orchestrator)
+    judge_mock = MagicMock()
+    monkeypatch.setattr(runner_module, "judge_grounding", judge_mock)
+
+    run_eval()
+
+    judge_mock.assert_not_called()
+
+
+def test_run_eval_calls_judge_when_enabled_and_folds_verdict_into_passed(monkeypatch):
+    fake_orchestrator = _fake_orchestrator()
+    monkeypatch.setattr(runner_module, "Orchestrator", lambda model: fake_orchestrator)
+    monkeypatch.setattr(
+        runner_module,
+        "judge_grounding",
+        lambda question, tool_calls, answer, client: {
+            "grounded": False,
+            "unsupported_claims": ["fabricated stat"],
+            "reasoning": "not in tool data",
+        },
+    )
+
+    results = run_eval(judge=True)
+
+    # Tool-usage scoring alone would pass these (no expected_tools on most
+    # cases), but an ungrounded verdict must still fail the case overall.
+    assert all(r["passed"] is False for r in results)
+    assert all(r["grounding_verdict"]["grounded"] is False for r in results)
+    assert all(r["grounding_verdict"]["unsupported_claims"] == ["fabricated stat"] for r in results)
+
+
+def test_run_eval_grounded_verdict_does_not_override_a_tool_usage_failure(monkeypatch):
+    # A case whose tool-usage scoring already failed must stay failed even
+    # if the judge says the answer text itself was grounded -- the two
+    # checks are independent, neither should mask the other.
+    fake_orchestrator = _fake_orchestrator(tool_calls=[])  # missing every case's expected_tools
+    monkeypatch.setattr(runner_module, "Orchestrator", lambda model: fake_orchestrator)
+    monkeypatch.setattr(
+        runner_module,
+        "judge_grounding",
+        lambda question, tool_calls, answer, client: {
+            "grounded": True,
+            "unsupported_claims": [],
+            "reasoning": "fine",
+        },
+    )
+
+    results = run_eval(judge=True)
+
+    tool_usage_cases = [r for r in results if r["missing_expected_tools"]]
+    assert tool_usage_cases  # sanity: at least one case actually expects a tool
+    assert all(r["passed"] is False for r in tool_usage_cases)
