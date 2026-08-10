@@ -1,18 +1,22 @@
 """Snake-draft simulation (ARCHITECTURE.md section 5, step 3).
 
 Every team (including "you") is picked for identically here -- among the
-top `top_k` VOR-ranked legal candidates for that team's roster so far,
-weighted by a softmax over VOR (see _weighted_pick) rather than picked
-uniformly at random, modeling "roughly by VOR ranking plus some
-randomness to model human unpredictability" per the architecture doc.
-Which picks are "yours" is a property of *interpreting* the resulting
-trace (see pick_number_for_round / players_available_before_pick), not
-something the simulation logic itself needs to special-case.
+top `top_k` legal candidates by *effective* VOR (raw VOR plus a
+position-specific penalty, see DEFAULT_POSITION_VOR_PENALTY) for that
+team's roster so far, weighted by a softmax over effective VOR (see
+_weighted_pick) rather than picked uniformly at random, modeling
+"roughly by VOR ranking plus some randomness to model human
+unpredictability" per the architecture doc. Which picks are "yours" is a
+property of *interpreting* the resulting trace (see pick_number_for_round
+/ players_available_before_pick), not something the simulation logic
+itself needs to special-case.
 
 Requires `player_pool` to already be VOR-sorted descending (as returned by
-fpl_assistant.draft.vor.get_valuations_with_vor) -- filtering preserves
-input order rather than re-sorting on every pick, since re-sorting a
-~570-player pool on every one of ~150 picks would be pure waste.
+fpl_assistant.draft.vor.get_valuations_with_vor) -- not needed by pick
+selection itself (_weighted_pick re-sorts candidates by effective VOR
+every pick), but players_available_before_pick preserves whatever order
+it's given, and get_draft_recommendation relies on that order to already
+be VOR-sorted when it slices `[:targets_per_round]`.
 """
 
 import math
@@ -23,35 +27,87 @@ from fpl_assistant.draft.constraints import DEFAULT_MAX_PER_CLUB, SQUAD_SIZE, fi
 DEFAULT_TOP_K = 5
 DEFAULT_TEMPERATURE = 15.0
 
+# Real drafters systematically deprioritize goalkeepers regardless of what
+# VOR says -- confirmed against real FPL Draft strategy guidance
+# (draftfantasy.com's 2026/27 goalkeeper draft guide), not just inferred:
+# the earliest sensible pick is round 3, and only for the single best
+# keeper if the elite outfield tier is already gone; the "main target
+# when waiting" tier goes rounds 7-8. Core stated principle: "a top
+# forward lost in Round 2 is much harder to replace than a goalkeeper
+# lost in Round 3." This models that real market behavior in *simulated
+# pick selection only* -- deliberately not a VOR adjustment, since VOR
+# should stay an honest reflection of point-scarcity math for whoever's
+# reading target lists; this is a separate fact about how opponents
+# actually behave, which is what the simulation specifically exists to
+# approximate.
+#
+# Expressed as a flat VOR-point penalty (subtracted before ranking and
+# before the softmax comparison -- see _weighted_pick's top_k-on-effective
+# -vor note), not a multiplier: a multiplicative discount got swamped
+# whenever a keeper happened to be the locally-highest-*raw*-VOR candidate
+# late in a round (goalkeeper VOR clusters high enough that 4 of the live
+# global top-10 by raw VOR were goalkeepers when this was calibrated), so
+# a small multiplier on an already-dominant option barely moved it.
+#
+# -60 calibrated via Monte Carlo against live data, not picked to "feel
+# right": 0/2000 simulated goalkeeper picks landed in round 1 across 100
+# full-league trials, with the bulk landing rounds 4-9 -- close to the
+# sourced guidance's "round 3 earliest, main waiting tier rounds 7-8"
+# without swinging to the other extreme (a larger penalty, e.g. -80,
+# pushed ~27% of picks all the way to round 15, overshooting into
+# "forced last-pick" territory).
+DEFAULT_POSITION_VOR_PENALTY = {"GKP": -60.0, "DEF": 0.0, "MID": 0.0, "FWD": 0.0}
 
-def _weighted_pick(rng: random.Random, candidates: list[dict], temperature: float) -> dict:
+
+def _weighted_pick(
+    rng: random.Random,
+    candidates: list[dict],
+    top_k: int,
+    temperature: float,
+    position_penalties: dict[str, float],
+) -> dict:
     """Pick one candidate with probability proportional to
-    exp(vor / temperature) (softmax over VOR, numerically stabilized by
-    subtracting the max before exponentiating).
+    exp(effective_vor / temperature) (softmax, numerically stabilized by
+    subtracting the max before exponentiating), where effective_vor is
+    vor + position_penalties.get(position, 0), among the top_k candidates
+    by *effective* vor.
 
-    Uniform-random-among-top-K couldn't distinguish "a runaway #1 with a
-    huge VOR lead" from "several closely-bunched options" -- verified
-    live that it left Haaland (VOR 203, nearest rival 145) still
-    available at pick 5 in ~40% of simulated drafts, which isn't
-    realistic; a lead that size should make him a near-certain first
-    pick. Softmax fixes that: a big VOR gap concentrates probability on
-    the leader, while a small gap between candidates stays close to a
-    genuine coin flip.
+    top_k selection has to happen on effective_vor here, not on raw vor
+    before this function is called -- a position_penalty only controls
+    weighting *within* whatever slice it's given, and goalkeeper VOR
+    clusters high enough in the raw pool (4 of the live global top-10 by
+    raw VOR were goalkeepers when this was calibrated) that a raw-VOR top
+    5 can end up *entirely* goalkeepers late in a round. No penalty
+    magnitude fixes that if it's only applied after slicing -- verified
+    empirically: increasing the penalty from -60 to -1000 didn't change
+    the round-1 goalkeeper-pick count at all, because in those cases
+    there was nothing else left in the raw-VOR slice to weight against.
 
-    High-variance candidates (vor=None) get zero weight; if every
-    candidate in the slice is high-variance, falls back to a uniform
-    choice among them since there's no VOR signal to weight by at all.
+    Uniform-random-among-top-K (the pre-existing bug this whole function
+    replaced) couldn't distinguish "a runaway #1 with a huge VOR lead"
+    from "several closely-bunched options" -- verified live that it left
+    Haaland (VOR 203, nearest rival 145) still available at pick 5 in
+    ~40% of simulated drafts. Softmax fixes that: a big gap concentrates
+    probability on the leader, a small gap stays close to a coin flip.
+
+    High-variance candidates (vor=None) aren't scored at all; if none of
+    the candidates have a usable vor, falls back to a uniform choice
+    among all of them since there's no signal to rank by.
     """
-    numeric_vors = [c["vor"] for c in candidates if c["vor"] is not None]
-    if not numeric_vors:
+    scored = [
+        (c["vor"] + position_penalties.get(c["position"], 0.0), c)
+        for c in candidates
+        if c["vor"] is not None
+    ]
+    if not scored:
         return rng.choice(candidates)
 
-    max_vor = max(numeric_vors)
-    weights = [
-        math.exp((c["vor"] - max_vor) / temperature) if c["vor"] is not None else 0.0
-        for c in candidates
-    ]
-    return rng.choices(candidates, weights=weights, k=1)[0]
+    scored.sort(key=lambda pair: pair[0], reverse=True)
+    top_slice = scored[:top_k]
+    max_effective = top_slice[0][0]
+    weights = [math.exp((effective - max_effective) / temperature) for effective, _ in top_slice]
+    chosen_index = rng.choices(range(len(top_slice)), weights=weights, k=1)[0]
+    return top_slice[chosen_index][1]
 
 
 def pick_number_for_round(seed_position: int, round_number: int, league_size: int) -> int:
@@ -78,6 +134,7 @@ def simulate_draft(
     rounds: int = SQUAD_SIZE,
     top_k: int = DEFAULT_TOP_K,
     temperature: float = DEFAULT_TEMPERATURE,
+    position_penalties: dict[str, float] | None = None,
     rng: random.Random | None = None,
     initial_rosters: dict[int, list[dict]] | None = None,
     drafted_player_ids: set[int] | None = None,
@@ -86,6 +143,11 @@ def simulate_draft(
     """Simulate a snake draft from `start_round` through `rounds`. Returns
     one entry per completed pick, in draft order: {overall_pick, round,
     team_index (1-indexed), player_id, name, position, vor}.
+
+    `position_penalties` shifts pick-selection probability per position
+    (see DEFAULT_POSITION_VOR_PENALTY) -- defaults to modeling real
+    drafters' goalkeeper aversion. Pass {} to disable and draft purely by
+    VOR/temperature.
 
     `initial_rosters` ({team_index: [player, ...]}) and `drafted_player_ids`
     let a caller resume mid-draft -- e.g. get_draft_recommendation seeds
@@ -110,6 +172,9 @@ def simulate_draft(
             )
 
     rng = rng or random.Random()
+    position_penalties = (
+        DEFAULT_POSITION_VOR_PENALTY if position_penalties is None else position_penalties
+    )
     initial_rosters = initial_rosters or {}
     rosters: list[list[dict]] = [list(initial_rosters.get(i, [])) for i in range(1, league_size + 1)]
     drafted_player_ids = set(drafted_player_ids or set())
@@ -129,7 +194,7 @@ def simulate_draft(
                 # shouldn't happen against the real ~570-player pool within
                 # 15 rounds, but a small/adversarial pool shouldn't crash.
                 continue
-            pick = _weighted_pick(rng, candidates[:top_k], temperature)
+            pick = _weighted_pick(rng, candidates, top_k, temperature, position_penalties)
             roster.append(pick)
             drafted_player_ids.add(pick["player_id"])
             trace.append(

@@ -199,7 +199,13 @@ def test_simulate_draft_closely_bunched_candidates_stay_genuinely_mixed():
 
     picked_ids = set()
     for seed in range(50):
-        trace = simulate_draft(pool, league_size=2, rounds=1, rng=random.Random(seed))
+        # position_penalties={} isolates the softmax tie-breaking behavior
+        # this test is actually about -- the default GKP penalty would
+        # correctly suppress GKP picks in round 1 entirely now, which is
+        # a separate concern (see test_simulate_draft_goalkeepers_are_deprioritized).
+        trace = simulate_draft(
+            pool, league_size=2, rounds=1, position_penalties={}, rng=random.Random(seed)
+        )
         gkp_pick = next((p for p in trace if p["position"] == "GKP"), None)
         if gkp_pick:
             picked_ids.add(gkp_pick["player_id"])
@@ -212,7 +218,12 @@ def test_weighted_pick_falls_back_to_uniform_when_all_candidates_are_high_varian
 
     candidates = [player(1, "A", "GKP", "Arsenal", None), player(2, "B", "GKP", "Chelsea", None)]
 
-    picked_ids = {_weighted_pick(random.Random(seed), candidates, temperature=15.0)["player_id"] for seed in range(30)}
+    picked_ids = {
+        _weighted_pick(
+            random.Random(seed), candidates, top_k=5, temperature=15.0, position_penalties={}
+        )["player_id"]
+        for seed in range(30)
+    }
 
     # With no VOR signal at all, both must remain reachable -- confirms
     # this doesn't silently always pick the first one in the list.
@@ -258,6 +269,91 @@ def test_simulate_draft_rejects_rounds_out_of_range():
 def test_simulate_draft_rejects_top_k_less_than_one():
     with pytest.raises(ValueError, match="top_k"):
         simulate_draft([], league_size=2, rounds=1, top_k=0)
+
+
+# -- simulate_draft: position_penalties (goalkeeper draft-timing realism) --
+
+
+def test_position_penalty_is_applied_before_top_k_selection_not_just_within_it():
+    # Regression for the real bug found while calibrating this: applying
+    # a penalty only to weighting *within* an already-raw-VOR-sliced top_k
+    # doesn't help if the slice itself ends up entirely GKP (goalkeeper
+    # VOR clusters high enough in the raw pool for that to happen). The
+    # penalty must shrink the *candidate slice* itself, computed on
+    # effective VOR, not just bias the weighting after slicing by raw VOR.
+    pool = [
+        player(1, "GK1", "GKP", "Arsenal", 100),
+        player(2, "GK2", "GKP", "Chelsea", 99),
+        player(3, "GK3", "GKP", "Everton", 98),
+        player(4, "GK4", "GKP", "Spurs", 97),
+        player(5, "GK5", "GKP", "Wolves", 96),
+        # A DEF with lower *raw* VOR than every GKP above, but higher
+        # *effective* VOR once the -60 GKP penalty is applied (100-60=40).
+        player(6, "DEF1", "DEF", "Brighton", 50),
+    ]
+
+    trace = simulate_draft(pool, league_size=1, rounds=1, top_k=5, rng=random.Random(1))
+
+    # With no penalty (position_penalties={}), the raw-VOR top-5 slice
+    # would be entirely GK1..GK5 and DEF1 could never be picked at all --
+    # confirms the default penalty actually widens the slice to include it.
+    assert trace[0]["name"] == "DEF1"
+
+
+def test_position_penalty_none_reproduces_the_original_top_k_by_raw_vor():
+    pool = [
+        player(1, "GK1", "GKP", "Arsenal", 100),
+        player(2, "GK2", "GKP", "Chelsea", 99),
+        player(3, "GK3", "GKP", "Everton", 98),
+        player(4, "GK4", "GKP", "Spurs", 97),
+        player(5, "GK5", "GKP", "Wolves", 96),
+        player(6, "DEF1", "DEF", "Brighton", 50),
+    ]
+
+    trace = simulate_draft(
+        pool, league_size=1, rounds=1, top_k=5, position_penalties={}, rng=random.Random(1)
+    )
+
+    # Without a penalty, DEF1's raw VOR (50) is well outside the top-5 by
+    # raw VOR (all GKP, 96-100), so it can never be the pick.
+    assert trace[0]["name"] != "DEF1"
+
+
+def test_simulate_draft_goalkeepers_never_picked_in_round_1_with_default_penalty():
+    pool = build_abundant_pool(league_size=10)
+    # Give the top few GKP a raw VOR in the same ballpark as the real live
+    # pool (top real GKP VOR was 142, comparable to top outfield VOR) --
+    # not an extreme value, since the point is to mirror realistic
+    # relative magnitudes, not manufacture an unbeatable GKP advantage.
+    gkps = [p for p in pool if p["position"] == "GKP"]
+    for i, p in enumerate(gkps[:5]):
+        p["vor"] = 142 - i * 5
+
+    for seed in range(30):
+        trace = simulate_draft(pool, league_size=10, rounds=1, rng=random.Random(seed))
+        round1_positions = {p["position"] for p in trace}
+        assert "GKP" not in round1_positions
+
+
+def test_simulate_draft_position_penalties_empty_dict_disables_deprioritization():
+    pool = build_abundant_pool(league_size=10)
+    gkps = [p for p in pool if p["position"] == "GKP"]
+    for i, p in enumerate(gkps[:5]):
+        p["vor"] = 142 - i * 5
+
+    # With the same realistic-GKP-VOR pool as above but penalties
+    # disabled, goalkeepers should show up in round 1 instead of being
+    # absent from it entirely.
+    found_gkp_round1 = False
+    for seed in range(30):
+        trace = simulate_draft(
+            pool, league_size=10, rounds=1, position_penalties={}, rng=random.Random(seed)
+        )
+        if any(p["position"] == "GKP" for p in trace):
+            found_gkp_round1 = True
+            break
+
+    assert found_gkp_round1
 
 
 # -- simulate_draft: resuming mid-draft (initial_rosters/start_round) ------
