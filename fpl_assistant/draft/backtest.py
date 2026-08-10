@@ -90,6 +90,11 @@ def get_backtest_pairs(
                 "position": POSITIONS[element["element_type"]],
                 "prior_season": prior["season_name"],
                 "prior_points": prior["total_points"],
+                "prior_minutes": prior["minutes"],
+                # expected_goal_involvements (xG + xA) comes back as a
+                # string from the API ("12.34"), like the other expected_*
+                # fields -- cast once here so every consumer gets a float.
+                "prior_xgi": float(prior["expected_goal_involvements"]),
                 "actual_season": actual["season_name"],
                 "actual_points": actual["total_points"],
             }
@@ -111,17 +116,23 @@ def _correlation(pairs: list[tuple[float, float]]) -> float:
     return covariance / math.sqrt(variance_x * variance_y)
 
 
-def score_backtest(pairs: list[dict], top_n: int = DEFAULT_TOP_N) -> dict:
-    """Summary stats for how well prior_points predicts actual_points.
+def score_backtest(pairs: list[dict], top_n: int = DEFAULT_TOP_N, predictor_key: str = "prior_points") -> dict:
+    """Summary stats for how well pairs[predictor_key] predicts actual_points.
 
-    correlation/MAE/RMSE treat the current model's projection formula
-    literally (prior_points used as-is, no rescaling) since that's
-    exactly what get_player_valuations does -- this isn't fitting a new
-    regression to see how good a *possible* formula could be, it's
-    checking the *actual* one.
+    Defaults to "prior_points" -- the current model's actual projection
+    formula, used literally (as-is, no rescaling), since that's exactly
+    what get_player_valuations does. Pass a different predictor_key (e.g.
+    "prior_xgi") to score a *candidate* signal the same way, for a fair,
+    like-for-like comparison -- see compare_predictors.
+
+    MAE/RMSE are only meaningful when predictor_key is already on a
+    points-like scale (as prior_points is); a rate-based candidate like
+    prior_xgi will show a large but not directly interpretable MAE/RMSE
+    since its units aren't points -- correlation and top_n_overlap are
+    the scale-independent comparisons that matter there.
 
     top_n_overlap is the draft-relevant metric: of the top-N players by
-    prior-season points, how many were still top-N by actual next-season
+    the predictor, how many were still top-N by actual next-season
     points -- VOR/draft strategy depends on relative ranking, not exact
     point values, so this matters more than raw prediction error.
     """
@@ -136,17 +147,17 @@ def score_backtest(pairs: list[dict], top_n: int = DEFAULT_TOP_N) -> dict:
             "top_n_overlap_pct": 0.0,
         }
 
-    xy = [(p["prior_points"], p["actual_points"]) for p in pairs]
+    xy = [(p[predictor_key], p["actual_points"]) for p in pairs]
     n = len(xy)
     mean_absolute_error = sum(abs(y - x) for x, y in xy) / n
     rmse = math.sqrt(sum((y - x) ** 2 for x, y in xy) / n)
 
     effective_top_n = min(top_n, n)
-    by_prior = sorted(pairs, key=lambda p: p["prior_points"], reverse=True)[:effective_top_n]
+    by_predictor = sorted(pairs, key=lambda p: p[predictor_key], reverse=True)[:effective_top_n]
     by_actual = sorted(pairs, key=lambda p: p["actual_points"], reverse=True)[:effective_top_n]
-    top_by_prior_ids = {p["player_id"] for p in by_prior}
+    top_by_predictor_ids = {p["player_id"] for p in by_predictor}
     top_by_actual_ids = {p["player_id"] for p in by_actual}
-    overlap = len(top_by_prior_ids & top_by_actual_ids)
+    overlap = len(top_by_predictor_ids & top_by_actual_ids)
 
     return {
         "n": n,
@@ -157,6 +168,49 @@ def score_backtest(pairs: list[dict], top_n: int = DEFAULT_TOP_N) -> dict:
         "top_n_overlap": overlap,
         "top_n_overlap_pct": overlap / effective_top_n if effective_top_n else 0.0,
     }
+
+
+def compare_predictors(
+    pairs: list[dict], predictor_keys: tuple[str, ...] = ("prior_points", "prior_xgi"), top_n: int = 10
+) -> dict:
+    """Score multiple candidate predictors against the same actual_points
+    outcome, per position -- a fair, like-for-like comparison (same
+    players, same seasons, same top_n) rather than separate uncoordinated
+    runs. Doesn't fit any new formula/regression on this data (which,
+    with only ~30 players per position, would risk overfitting the very
+    sample it's being judged against) -- purely compares raw candidate
+    signals so a genuinely stronger one can be identified before it's
+    trusted enough to build a formula around.
+    """
+    results: dict[str, dict[str, dict]] = {}
+    for position in ["GKP", "DEF", "MID", "FWD"]:
+        position_pairs = [p for p in pairs if p["position"] == position]
+        if not position_pairs:
+            continue
+        results[position] = {
+            key: score_backtest(position_pairs, top_n=top_n, predictor_key=key)
+            for key in predictor_keys
+        }
+    return results
+
+
+def print_predictor_comparison(
+    pairs: list[dict], predictor_keys: tuple[str, ...] = ("prior_points", "prior_xgi"), top_n: int = 10
+) -> None:
+    results = compare_predictors(pairs, predictor_keys=predictor_keys, top_n=top_n)
+    if not results:
+        print("No backtest pairs available.")
+        return
+
+    header = "Position".ljust(10) + "".join(key.ljust(24) for key in predictor_keys)
+    print(header)
+    print("-" * len(header))
+    for position, by_key in results.items():
+        row = position.ljust(10)
+        for key in predictor_keys:
+            stats = by_key[key]
+            row += f"r={stats['correlation']:+.2f} top{stats['top_n']}={stats['top_n_overlap']}/{stats['top_n']}".ljust(24)
+        print(row)
 
 
 def print_report(pairs: list[dict]) -> None:
@@ -193,6 +247,9 @@ def main():
     load_dotenv()
     pairs = get_backtest_pairs()
     print_report(pairs)
+    print()
+    print("Candidate predictor comparison (prior_points vs prior_xgi):")
+    print_predictor_comparison(pairs)
 
 
 if __name__ == "__main__":
