@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 
 from fpl_assistant.agent.tools import execute_tool
 from fpl_assistant.api.client import FPLAPIError
+from fpl_assistant.classic import optimize as classic_optimize
 from fpl_assistant.draft import recommend as draft_recommend
 
 
@@ -303,3 +304,82 @@ def test_execute_tool_search_strategy_corpus_success():
     assert "error" not in result
     assert result["results"] == [{"source": "a.md", "content": "some strategy text"}]
     retriever.search.assert_called_once_with("differentials", limit=5)
+
+
+def test_execute_tool_get_classic_squad_recommendation_success(monkeypatch):
+    captured = {}
+
+    def fake_optimize(budget, max_per_club, client):
+        captured.update(budget=budget, max_per_club=max_per_club)
+        return {"squad": [], "total_cost": 0.0, "starting_xi_projected_points": 0.0, "budget": budget, "max_per_club": max_per_club}
+
+    monkeypatch.setattr(classic_optimize, "get_classic_squad_recommendation", fake_optimize)
+
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"budget": 95.0, "max_per_club": 2}, MagicMock()
+    )
+
+    assert "error" not in result
+    assert captured == {"budget": 95.0, "max_per_club": 2}
+
+
+def test_execute_tool_get_classic_squad_recommendation_defaults_optional_fields(monkeypatch):
+    captured = {}
+
+    def fake_optimize(budget, max_per_club, client):
+        captured.update(budget=budget, max_per_club=max_per_club)
+        return {"squad": []}
+
+    monkeypatch.setattr(classic_optimize, "get_classic_squad_recommendation", fake_optimize)
+
+    result = execute_tool("get_classic_squad_recommendation", {}, MagicMock())
+
+    assert "error" not in result
+    assert captured == {"budget": classic_optimize.DEFAULT_BUDGET, "max_per_club": 3}
+
+
+def test_execute_tool_get_classic_squad_recommendation_rejects_non_numeric_budget():
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"budget": "a lot"}, MagicMock()
+    )
+    assert "error" in result
+    assert "budget" in result["error"]
+
+
+def test_execute_tool_get_classic_squad_recommendation_rejects_budget_out_of_range():
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"budget": 0.0}, MagicMock()
+    )
+    assert "error" in result
+    assert "budget" in result["error"]
+
+
+def test_execute_tool_get_classic_squad_recommendation_rejects_bool_as_budget():
+    # bool is a subclass of int -- must not sneak past the numeric check.
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"budget": True}, MagicMock()
+    )
+    assert "error" in result
+    assert "budget" in result["error"]
+
+
+def test_execute_tool_get_classic_squad_recommendation_rejects_max_per_club_out_of_range():
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"max_per_club": 0}, MagicMock()
+    )
+    assert "error" in result
+    assert "max_per_club" in result["error"]
+
+
+def test_execute_tool_get_classic_squad_recommendation_wraps_domain_value_error(monkeypatch):
+    def fake_optimize(*args, **kwargs):
+        raise ValueError("No legal 15-man squad fits budget=1.0, max_per_club=3")
+
+    monkeypatch.setattr(classic_optimize, "get_classic_squad_recommendation", fake_optimize)
+
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"budget": 1.0}, MagicMock()
+    )
+
+    assert "error" in result
+    assert "No legal 15-man squad fits" in result["error"]

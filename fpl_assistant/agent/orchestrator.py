@@ -36,7 +36,11 @@ captain worth it?"), combined with live-data tools when the question also \
 needs current facts. For snake draft leagues, use get_draft_recommendation \
 for round-by-round target suggestions -- it needs seed_position and \
 league_size at minimum; current_roster/drafted_players are only needed \
-mid-draft, leave them empty for pre-draft planning.
+mid-draft, leave them empty for pre-draft planning. For Classic FPL squad \
+building (budget-constrained, not a draft), use \
+get_classic_squad_recommendation instead -- it optimizes a 15-man squad's \
+starting XI within a budget (default £100.0m) and per-club cap, unrelated \
+to the draft tool's turn-order/scarcity logic.
 
 Ground every factual claim in a tool call -- don't guess at prices, form, \
 fixtures, or strategy conventions from memory. If a question needs a team ID, \

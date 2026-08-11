@@ -11,6 +11,7 @@ turn into a weird outbound request.
 
 from fpl_assistant.api.client import FPLAPIError, FPLClient
 from fpl_assistant.api import tools as fpl_tools
+from fpl_assistant.classic import optimize as classic_optimize
 from fpl_assistant.draft import recommend as draft_recommend
 from fpl_assistant.rag.retrieve import Retriever
 
@@ -37,6 +38,16 @@ def _validate_int(value, field_name: str, minimum: int, maximum: int) -> int:
 
 def _validate_id(value, field_name: str) -> int:
     return _validate_int(value, field_name, 1, MAX_REASONABLE_ID)
+
+
+def _validate_number(value, field_name: str, minimum: float, maximum: float) -> float:
+    if not isinstance(value, (int, float)) or isinstance(value, bool):
+        raise ToolValidationError(f"{field_name} must be a number, got {value!r}")
+    if not (minimum <= value <= maximum):
+        raise ToolValidationError(
+            f"{field_name} must be between {minimum} and {maximum}, got {value}"
+        )
+    return float(value)
 
 
 TOOL_SCHEMAS = [
@@ -200,6 +211,46 @@ TOOL_SCHEMAS = [
         },
         "strict": True,
     },
+    {
+        "name": "get_classic_squad_recommendation",
+        "description": (
+            "Get an optimal 15-man Classic FPL squad within a budget: maximizes "
+            "the starting XI's projected points subject to exactly 2 GKP/5 DEF/5 "
+            "MID/3 FWD, a per-club cap, and the total squad cost staying within "
+            "budget. The bench is filled with the cheapest legal options, not "
+            "optimized for points, since bench players don't score in a normal "
+            "gameweek -- this is a budget-constrained squad-building tool, "
+            "distinct from get_draft_recommendation (which has no budget and "
+            "instead models scarcity from opponents picking before you in a "
+            "draft league). Use this for Classic FPL, not Draft."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "budget": {
+                    "type": "number",
+                    "description": (
+                        "Total squad budget in £m. Defaults to 100.0 (the "
+                        "standard Classic FPL starting budget) if not "
+                        "specified -- don't ask the user for this unless "
+                        "they mention a non-standard budget."
+                    ),
+                },
+                "max_per_club": {
+                    "type": "integer",
+                    "description": (
+                        "Max players allowed from one club per squad. Defaults "
+                        "to 3 (the standard FPL rule) if not specified -- don't "
+                        "ask the user for this unless they mention a different "
+                        "limit."
+                    ),
+                },
+            },
+            "required": ["budget", "max_per_club"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
 ]
 
 
@@ -283,6 +334,16 @@ def execute_tool(
                 client=client,
             )
             return {"recommendations": recommendations}
+
+        if name == "get_classic_squad_recommendation":
+            budget = tool_input["budget"] if "budget" in tool_input else classic_optimize.DEFAULT_BUDGET
+            budget = _validate_number(budget, "budget", 1.0, 1000.0)
+            max_per_club = tool_input["max_per_club"] if "max_per_club" in tool_input else 3
+            max_per_club = _validate_int(max_per_club, "max_per_club", 1, 15)
+            result = classic_optimize.get_classic_squad_recommendation(
+                budget=budget, max_per_club=max_per_club, client=client
+            )
+            return result
 
         raise ToolValidationError(f"Unknown tool: {name}")
 
