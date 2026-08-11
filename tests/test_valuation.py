@@ -2,7 +2,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
-from fpl_assistant.draft.valuation import _fit_price_to_points, get_player_valuations
+from fpl_assistant.draft.valuation import _fit_linear, get_player_valuations
 
 PRE_SEASON_EVENTS = [
     {"id": 1, "is_current": False, "is_next": True, "finished": False},
@@ -27,7 +27,7 @@ def make_client(events, elements):
     return client
 
 
-def element(id_, name, team, element_type, now_cost, total_points):
+def element(id_, name, team, element_type, now_cost, total_points, clean_sheets=0):
     return {
         "id": id_,
         "web_name": name,
@@ -35,6 +35,7 @@ def element(id_, name, team, element_type, now_cost, total_points):
         "element_type": element_type,
         "now_cost": now_cost,
         "total_points": total_points,
+        "clean_sheets": clean_sheets,
     }
 
 
@@ -171,27 +172,176 @@ def test_price_fallback_handles_zero_price_variance_among_established_peers():
     assert debutant["projected_points"] == pytest.approx(50.0)  # mean of 40 and 60
 
 
-def test_fit_price_to_points_empty_established_returns_zero_zero():
-    assert _fit_price_to_points([]) == (0.0, 0.0)
+def test_fit_linear_empty_returns_zero_zero():
+    assert _fit_linear([]) == (0.0, 0.0)
 
 
-def test_fit_price_to_points_single_established_returns_flat_fit():
-    established = [{"price": 5.0, "projected_points": 42.0}]
-    slope, intercept = _fit_price_to_points(established)
+def test_fit_linear_single_pair_returns_flat_fit():
+    slope, intercept = _fit_linear([(5.0, 42.0)])
     assert slope == 0.0
     assert intercept == 42.0
 
 
-def test_fit_price_to_points_computes_correct_linear_fit():
-    # Perfectly linear: points = 10 * price + 0.
-    established = [
-        {"price": 4.0, "projected_points": 40.0},
-        {"price": 6.0, "projected_points": 60.0},
-        {"price": 8.0, "projected_points": 80.0},
-    ]
-    slope, intercept = _fit_price_to_points(established)
+def test_fit_linear_computes_correct_linear_fit():
+    # Perfectly linear: y = 10 * x + 0.
+    pairs = [(4.0, 40.0), (6.0, 60.0), (8.0, 80.0)]
+    slope, intercept = _fit_linear(pairs)
     assert slope == pytest.approx(10.0)
     assert intercept == pytest.approx(0.0)
+
+
+def test_fit_linear_zero_x_variance_falls_back_to_mean_y():
+    pairs = [(5.0, 40.0), (5.0, 60.0)]
+    slope, intercept = _fit_linear(pairs)
+    assert slope == 0.0
+    assert intercept == pytest.approx(50.0)
+
+
+# -- clean-sheets substitution for GKP/DEF (validated via backtest.py) -----
+
+
+def test_gkp_projected_points_derived_from_clean_sheets_reorders_vs_raw_points():
+    # 3 established GKPs where clean_sheets and raw points disagree enough
+    # that the fitted line doesn't just reproduce each player's own raw
+    # points (which a 2-point fit trivially would) -- proves the
+    # substitution is actually doing something, not a no-op.
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(1, "HighCsLowPoints", 1, 1, 50, 80, clean_sheets=20),
+            element(2, "LowCsHighPoints", 1, 1, 50, 120, clean_sheets=15),
+            element(3, "LowCsLowPoints", 1, 1, 50, 60, clean_sheets=5),
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    # By raw points: LowCsHighPoints (120) > HighCsLowPoints (80) > LowCsLowPoints (60).
+    # By the clean-sheets fit (slope=2.0, intercept=60.0 for this data):
+    # HighCsLowPoints=100, LowCsHighPoints=90, LowCsLowPoints=70 -- the
+    # top two swap order entirely.
+    assert by_name["HighCsLowPoints"]["projected_points"] == pytest.approx(100.0)
+    assert by_name["LowCsHighPoints"]["projected_points"] == pytest.approx(90.0)
+    assert by_name["LowCsLowPoints"]["projected_points"] == pytest.approx(70.0)
+    assert by_name["HighCsLowPoints"]["projected_points"] > by_name["LowCsHighPoints"]["projected_points"]
+
+    # last_season_points stays the honest raw signal, unaffected.
+    assert by_name["HighCsLowPoints"]["last_season_points"] == 80
+    assert by_name["HighCsLowPoints"]["last_season_clean_sheets"] == 20
+
+
+def test_gkp_clean_sheets_projection_clamped_to_established_points_range():
+    # Regression for a real bug found live: an elite player's clean_sheets
+    # count can sit far enough outside the rest of the fit's range that
+    # the raw linear extrapolation projects them above anyone's actual
+    # best season on record. Elite (cs=30) here fits to 175 unclamped
+    # (slope=4.0, intercept=55.0 for this data) -- above the established
+    # max of 160 -- and must be pulled back down to exactly that max.
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(1, "A", 1, 1, 50, 50, clean_sheets=5),
+            element(2, "B", 1, 1, 50, 100, clean_sheets=10),
+            element(3, "C", 1, 1, 50, 150, clean_sheets=15),
+            element(4, "Elite", 1, 1, 50, 160, clean_sheets=30),
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    assert by_name["Elite"]["projected_points"] == pytest.approx(160.0)
+    # Non-extreme players still get their (unclamped) fitted values.
+    assert by_name["A"]["projected_points"] == pytest.approx(75.0)
+    assert by_name["B"]["projected_points"] == pytest.approx(95.0)
+    assert by_name["C"]["projected_points"] == pytest.approx(115.0)
+
+
+def test_clean_sheets_projection_also_clamped_at_the_lower_bound():
+    # Symmetric case: a player with an unusually *low* clean_sheets count
+    # relative to peers could extrapolate below the established minimum.
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(1, "A", 1, 1, 50, 50, clean_sheets=5),
+            element(2, "B", 1, 1, 50, 100, clean_sheets=10),
+            element(3, "C", 1, 1, 50, 150, clean_sheets=15),
+            element(4, "NoCleanSheets", 1, 1, 50, 50, clean_sheets=0),
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    # Established minimum raw points is 50 -- nothing should project below it.
+    assert by_name["NoCleanSheets"]["projected_points"] >= 50.0
+
+
+def test_def_also_uses_clean_sheets_substitution():
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(1, "HighCsLowPoints", 1, 2, 50, 80, clean_sheets=20),
+            element(2, "LowCsHighPoints", 1, 2, 50, 120, clean_sheets=15),
+            element(3, "LowCsLowPoints", 1, 2, 50, 60, clean_sheets=5),
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    assert by_name["HighCsLowPoints"]["projected_points"] > by_name["LowCsHighPoints"]["projected_points"]
+
+
+def test_mid_and_fwd_are_not_affected_by_clean_sheets_substitution():
+    # Same shape of data as the GKP/DEF test above, but for MID -- raw
+    # points must stay exactly as-is (no candidate signal beat raw points
+    # for MID/FWD in the backtest, see module docstring).
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(1, "HighCsLowPoints", 1, 3, 50, 80, clean_sheets=20),
+            element(2, "LowCsHighPoints", 1, 3, 50, 120, clean_sheets=15),
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    assert by_name["HighCsLowPoints"]["projected_points"] == 80
+    assert by_name["LowCsHighPoints"]["projected_points"] == 120
+
+
+def test_gkp_debutant_price_fallback_uses_clean_sheets_derived_signal():
+    # The debutant price fallback for GKP/DEF should be fit against the
+    # *already-substituted* clean-sheets-derived projected_points, not
+    # the original raw points -- confirms the two steps compose in the
+    # right order. Prices vary here (unlike a same-price setup, where the
+    # fallback degrades to a mean and mean(fitted) == mean(raw) always
+    # holds for least-squares regression regardless of which target was
+    # used, making the two scenarios indistinguishable by the numbers
+    # alone) so the two scenarios produce genuinely different predictions.
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(1, "HighCsLowPoints", 1, 1, 40, 80, clean_sheets=20),
+            element(2, "LowCsHighPoints", 1, 1, 60, 120, clean_sheets=15),
+            element(3, "LowCsLowPoints", 1, 1, 80, 60, clean_sheets=5),
+            element(4, "DebutantGKP", 1, 1, 70, 0),
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    # Clean-sheets-derived projected_points for the 3 established GKPs
+    # (price, cs_derived): (40, 100), (60, 90), (80, 70). Fitting price ->
+    # cs_derived gives slope=-0.75, intercept=131.667; at price=70 that's
+    # 79.167. Fitting price -> *raw* points (40,80),(60,120),(80,60) would
+    # instead give slope=-0.5, intercept=116.667, i.e. 81.667 at price=70
+    # -- a different number, so this pins down which one was actually used.
+    assert by_name["DebutantGKP"]["projected_points"] == pytest.approx(79.167, abs=0.01)
 
 
 def test_default_client_constructed_when_none_passed(monkeypatch):
