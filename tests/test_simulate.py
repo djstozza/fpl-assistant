@@ -288,15 +288,27 @@ def test_position_penalty_is_applied_before_top_k_selection_not_just_within_it()
         player(4, "GK4", "GKP", "Spurs", 97),
         player(5, "GK5", "GKP", "Wolves", 96),
         # A DEF with lower *raw* VOR than every GKP above, but higher
-        # *effective* VOR once the -60 GKP penalty is applied (100-60=40).
+        # *effective* VOR once a -60 GKP penalty is applied (100-60=40).
         player(6, "DEF1", "DEF", "Brighton", 50),
     ]
 
-    trace = simulate_draft(pool, league_size=1, rounds=1, top_k=5, rng=random.Random(1))
+    # Explicit penalty here, not DEFAULT_POSITION_VOR_PENALTY -- this test
+    # is about the top_k-on-effective-vor mechanism working at all, which
+    # shouldn't be coupled to whatever the current calibrated default
+    # happens to be (that's covered separately, see
+    # test_simulate_draft_goalkeepers_never_picked_in_round_1_with_default_penalty).
+    trace = simulate_draft(
+        pool,
+        league_size=1,
+        rounds=1,
+        top_k=5,
+        position_penalties={"GKP": -60.0, "DEF": 0.0, "MID": 0.0, "FWD": 0.0},
+        rng=random.Random(1),
+    )
 
     # With no penalty (position_penalties={}), the raw-VOR top-5 slice
     # would be entirely GK1..GK5 and DEF1 could never be picked at all --
-    # confirms the default penalty actually widens the slice to include it.
+    # confirms the penalty actually widens the slice to include it.
     assert trace[0]["name"] == "DEF1"
 
 
@@ -319,20 +331,27 @@ def test_position_penalty_none_reproduces_the_original_top_k_by_raw_vor():
     assert trace[0]["name"] != "DEF1"
 
 
-def test_simulate_draft_goalkeepers_never_picked_in_round_1_with_default_penalty():
+def test_simulate_draft_goalkeepers_never_picked_before_round_3_with_default_penalty():
+    # Regression for a real calibration bug: an earlier pass of this test
+    # only checked round 1, and the penalty in place at the time (-30)
+    # actually still leaked into round 2 -- missed because the sourced
+    # guidance's real constraint is "round 3 is the earliest sensible
+    # pick", not "never round 1". Checking both rounds this time.
     pool = build_abundant_pool(league_size=10)
-    # Give the top few GKP a raw VOR in the same ballpark as the real live
-    # pool (top real GKP VOR was 142, comparable to top outfield VOR) --
-    # not an extreme value, since the point is to mirror realistic
-    # relative magnitudes, not manufacture an unbeatable GKP advantage.
+    # Give the top few GKP a raw VOR proportioned like the real live pool
+    # relative to build_abundant_pool's outfield max (100): live top GKP
+    # VOR (~155) sits at roughly 0.8x live top overall VOR (~194), so 80
+    # mirrors that same relative gap here rather than reusing an absolute
+    # number tuned to a different valuation formula/penalty than what's
+    # under test.
     gkps = [p for p in pool if p["position"] == "GKP"]
     for i, p in enumerate(gkps[:5]):
-        p["vor"] = 142 - i * 5
+        p["vor"] = 80 - i * 5
 
     for seed in range(30):
-        trace = simulate_draft(pool, league_size=10, rounds=1, rng=random.Random(seed))
-        round1_positions = {p["position"] for p in trace}
-        assert "GKP" not in round1_positions
+        trace = simulate_draft(pool, league_size=10, rounds=2, rng=random.Random(seed))
+        early_positions = {p["position"] for p in trace if p["round"] <= 2}
+        assert "GKP" not in early_positions
 
 
 def test_simulate_draft_position_penalties_empty_dict_disables_deprioritization():

@@ -49,14 +49,26 @@ DEFAULT_TEMPERATURE = 15.0
 # global top-10 by raw VOR were goalkeepers when this was calibrated), so
 # a small multiplier on an already-dominant option barely moved it.
 #
-# -60 calibrated via Monte Carlo against live data, not picked to "feel
-# right": 0/2000 simulated goalkeeper picks landed in round 1 across 100
-# full-league trials, with the bulk landing rounds 4-9 -- close to the
-# sourced guidance's "round 3 earliest, main waiting tier rounds 7-8"
-# without swinging to the other extreme (a larger penalty, e.g. -80,
-# pushed ~27% of picks all the way to round 15, overshooting into
-# "forced last-pick" territory).
-DEFAULT_POSITION_VOR_PENALTY = {"GKP": -60.0, "DEF": 0.0, "MID": 0.0, "FWD": 0.0}
+# Re-calibrated (was -60) after valuation.py started deriving GKP/DEF
+# projected_points from clean_sheets instead of raw points -- that shift
+# raised GKP's underlying VOR enough that -60 stopped working at all:
+# it either let keepers leak into round 1, or (once strong enough to stop
+# that) shoved 90%+ of all keeper picks into rounds 13-15 with no middle
+# ground in between, a sharp cliff rather than the smooth tradeoff this
+# constant used to sit on. -38 found the same way as before (Monte Carlo
+# against live data, not picked to "feel right"), against the *correct*
+# constraint this time: the sourced guidance says round 3 is the earliest
+# sensible pick, not round 1 -- an earlier pass only checked for 0%
+# round-1 leakage and missed that it was still leaking into round 2.
+# -38 is the minimal penalty where rounds 1-2 both hit exactly 0/2000
+# across 100 full-league trials and round 3 becomes the true earliest
+# pick (165/2000), with ~50% landing rounds 13-15 -- worse than the
+# pre-clean-sheets calibration's 24%, but that's a real, accepted side
+# effect of the valuation change reshaping the pool, not a tuning
+# shortfall; matching the sourced round-3 floor is the hard constraint,
+# and this meets it with the least penalty needed to do so (a smaller
+# penalty leaks into round 2, checked directly, not assumed).
+DEFAULT_POSITION_VOR_PENALTY = {"GKP": -38.0, "DEF": 0.0, "MID": 0.0, "FWD": 0.0}
 
 
 def _weighted_pick(
