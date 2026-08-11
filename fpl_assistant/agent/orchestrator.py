@@ -21,6 +21,7 @@ import anthropic
 
 from fpl_assistant.agent.tools import TOOL_SCHEMAS, execute_tool
 from fpl_assistant.api.client import FPLClient
+from fpl_assistant.api.draft_client import DraftClient
 from fpl_assistant.eval.interaction_log import InteractionLogger
 from fpl_assistant.rag.retrieve import Retriever
 
@@ -110,6 +111,7 @@ def _run_tool_loop(
     messages: list,
     model: str,
     trace: list | None = None,
+    draft_client: DraftClient | None = None,
 ) -> str:
     """Run the tool-calling loop for one user turn; returns Claude's final text.
 
@@ -136,7 +138,7 @@ def _run_tool_loop(
         for block in response.content:
             if block.type != "tool_use":
                 continue
-            result = execute_tool(block.name, block.input, fpl_client, retriever)
+            result = execute_tool(block.name, block.input, fpl_client, retriever, draft_client)
             if trace is not None:
                 trace.append({"tool": block.name, "input": block.input, "result": result})
             tool_results.append(
@@ -159,6 +161,7 @@ class Orchestrator:
     def __init__(self, model: str = DEFAULT_MODEL):
         self.client = _build_client()
         self.fpl_client = FPLClient()
+        self.draft_client = DraftClient()
         self.retriever = _build_retriever()
         self.logger = InteractionLogger()
         self.model = model
@@ -169,7 +172,13 @@ class Orchestrator:
         self.messages.append({"role": "user", "content": user_message})
         trace: list = []
         reply = _run_tool_loop(
-            self.client, self.fpl_client, self.retriever, self.messages, self.model, trace
+            self.client,
+            self.fpl_client,
+            self.retriever,
+            self.messages,
+            self.model,
+            trace,
+            self.draft_client,
         )
         self.last_tool_calls = trace
         self.logger.log(question=user_message, tool_calls=trace, final_answer=reply)

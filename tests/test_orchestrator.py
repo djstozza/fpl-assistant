@@ -48,7 +48,7 @@ def test_run_tool_loop_executes_tool_then_returns_final_text(monkeypatch):
     monkeypatch.setattr(
         orchestrator_module,
         "execute_tool",
-        lambda name, tool_input, fpl_client, retriever: {"risers": [], "fallers": []},
+        lambda name, tool_input, fpl_client, retriever, draft_client=None: {"risers": [], "fallers": []},
     )
 
     messages = [{"role": "user", "content": "who's rising in price?"}]
@@ -75,7 +75,7 @@ def test_run_tool_loop_marks_tool_errors(monkeypatch):
     monkeypatch.setattr(
         orchestrator_module,
         "execute_tool",
-        lambda name, tool_input, fpl_client, retriever: {"error": "team_id must be a positive integer"},
+        lambda name, tool_input, fpl_client, retriever, draft_client=None: {"error": "team_id must be a positive integer"},
     )
 
     messages = [{"role": "user", "content": "show my team -1"}]
@@ -95,7 +95,7 @@ def test_run_tool_loop_caps_iterations_to_avoid_unbounded_loop(monkeypatch):
     monkeypatch.setattr(
         orchestrator_module,
         "execute_tool",
-        lambda name, tool_input, fpl_client, retriever: {"risers": [], "fallers": []},
+        lambda name, tool_input, fpl_client, retriever, draft_client=None: {"risers": [], "fallers": []},
     )
 
     messages = [{"role": "user", "content": "loop forever?"}]
@@ -123,7 +123,7 @@ def test_run_tool_loop_executes_parallel_tool_calls_in_one_turn(monkeypatch):
 
     calls = []
 
-    def fake_execute(name, tool_input, fpl_client, retriever):
+    def fake_execute(name, tool_input, fpl_client, retriever, draft_client=None):
         calls.append(name)
         return {"ok": name}
 
@@ -223,7 +223,7 @@ def test_run_tool_loop_passes_retriever_through_to_execute_tool(monkeypatch):
 
     received = {}
 
-    def fake_execute(name, tool_input, fpl_client, retriever):
+    def fake_execute(name, tool_input, fpl_client, retriever, draft_client=None):
         received["retriever"] = retriever
         return {"results": []}
 
@@ -247,7 +247,7 @@ def test_run_tool_loop_records_trace_when_provided(monkeypatch):
     monkeypatch.setattr(
         orchestrator_module,
         "execute_tool",
-        lambda name, tool_input, fpl_client, retriever: {"risers": [], "fallers": []},
+        lambda name, tool_input, fpl_client, retriever, draft_client=None: {"risers": [], "fallers": []},
     )
 
     trace: list = []
@@ -270,7 +270,7 @@ def test_run_tool_loop_trace_defaults_to_none_without_crashing(monkeypatch):
     monkeypatch.setattr(
         orchestrator_module,
         "execute_tool",
-        lambda name, tool_input, fpl_client, retriever: {"risers": [], "fallers": []},
+        lambda name, tool_input, fpl_client, retriever, draft_client=None: {"risers": [], "fallers": []},
     )
 
     messages = [{"role": "user", "content": "who's rising?"}]
@@ -284,12 +284,13 @@ def test_orchestrator_send_populates_last_tool_calls_and_logs_interaction(monkey
     monkeypatch.setattr(orchestrator_module, "_build_client", lambda: MagicMock())
     monkeypatch.setattr(orchestrator_module, "_build_retriever", lambda: MagicMock())
     monkeypatch.setattr(orchestrator_module, "FPLClient", MagicMock)
+    monkeypatch.setattr(orchestrator_module, "DraftClient", MagicMock)
     fake_logger = MagicMock()
     monkeypatch.setattr(orchestrator_module, "InteractionLogger", lambda: fake_logger)
 
     recorded_call = {"tool": "get_my_team", "input": {"team_id": 1}, "result": {"ok": True}}
 
-    def fake_run_tool_loop(client, fpl_client, retriever, messages, model, trace):
+    def fake_run_tool_loop(client, fpl_client, retriever, messages, model, trace, draft_client=None):
         trace.append(recorded_call)
         return "final answer"
 
@@ -309,12 +310,13 @@ def test_orchestrator_send_logs_even_with_no_tool_calls(monkeypatch):
     monkeypatch.setattr(orchestrator_module, "_build_client", lambda: MagicMock())
     monkeypatch.setattr(orchestrator_module, "_build_retriever", lambda: MagicMock())
     monkeypatch.setattr(orchestrator_module, "FPLClient", MagicMock)
+    monkeypatch.setattr(orchestrator_module, "DraftClient", MagicMock)
     fake_logger = MagicMock()
     monkeypatch.setattr(orchestrator_module, "InteractionLogger", lambda: fake_logger)
     monkeypatch.setattr(
         orchestrator_module,
         "_run_tool_loop",
-        lambda client, fpl_client, retriever, messages, model, trace: "no tools needed",
+        lambda client, fpl_client, retriever, messages, model, trace, draft_client=None: "no tools needed",
     )
 
     orchestrator = orchestrator_module.Orchestrator()

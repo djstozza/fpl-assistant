@@ -2,8 +2,10 @@ from unittest.mock import MagicMock
 
 from fpl_assistant.agent.tools import execute_tool
 from fpl_assistant.api.client import FPLAPIError
+from fpl_assistant.api.draft_client import DraftAPIError
 from fpl_assistant.classic import optimize as classic_optimize
 from fpl_assistant.draft import recommend as draft_recommend
+from fpl_assistant.draft import state as draft_state
 
 
 def test_execute_tool_rejects_negative_team_id():
@@ -513,3 +515,95 @@ def test_execute_tool_evaluate_squad_wraps_domain_value_error(monkeypatch):
 
     assert "error" in result
     assert "must have exactly 15 players" in result["error"]
+
+
+def test_execute_tool_get_draft_state_success(monkeypatch):
+    captured = {}
+
+    def fake_get_draft_state(league_id, my_entry_id, draft_client, client):
+        captured.update(league_id=league_id, my_entry_id=my_entry_id)
+        return {"league_id": league_id, "drafted_players": [], "managers": []}
+
+    monkeypatch.setattr(draft_state, "get_draft_state", fake_get_draft_state)
+
+    result = execute_tool("get_draft_state", {"league_id": 1, "my_entry_id": None}, MagicMock())
+
+    assert "error" not in result
+    assert captured == {"league_id": 1, "my_entry_id": None}
+
+
+def test_execute_tool_get_draft_state_passes_my_entry_id_through(monkeypatch):
+    captured = {}
+
+    def fake_get_draft_state(league_id, my_entry_id, draft_client, client):
+        captured.update(league_id=league_id, my_entry_id=my_entry_id)
+        return {"league_id": league_id}
+
+    monkeypatch.setattr(draft_state, "get_draft_state", fake_get_draft_state)
+
+    result = execute_tool("get_draft_state", {"league_id": 1, "my_entry_id": 42}, MagicMock())
+
+    assert "error" not in result
+    assert captured == {"league_id": 1, "my_entry_id": 42}
+
+
+def test_execute_tool_get_draft_state_rejects_invalid_league_id():
+    result = execute_tool("get_draft_state", {"league_id": -1, "my_entry_id": None}, MagicMock())
+    assert "error" in result
+    assert "league_id" in result["error"]
+
+
+def test_execute_tool_get_draft_state_rejects_invalid_my_entry_id():
+    result = execute_tool("get_draft_state", {"league_id": 1, "my_entry_id": -1}, MagicMock())
+    assert "error" in result
+    assert "my_entry_id" in result["error"]
+
+
+def test_execute_tool_get_draft_state_missing_required_field():
+    result = execute_tool("get_draft_state", {"my_entry_id": None}, MagicMock())
+    assert "error" in result
+    assert "Missing required field" in result["error"]
+
+
+def test_execute_tool_get_draft_state_wraps_domain_value_error(monkeypatch):
+    def fake_get_draft_state(*args, **kwargs):
+        raise ValueError("my_entry_id 999 is not a manager in league 1")
+
+    monkeypatch.setattr(draft_state, "get_draft_state", fake_get_draft_state)
+
+    result = execute_tool("get_draft_state", {"league_id": 1, "my_entry_id": 999}, MagicMock())
+
+    assert "error" in result
+    assert "is not a manager in league" in result["error"]
+
+
+def test_execute_tool_get_draft_state_wraps_draft_api_error(monkeypatch):
+    def fake_get_draft_state(*args, **kwargs):
+        raise DraftAPIError("GET failed: 404", status_code=404)
+
+    monkeypatch.setattr(draft_state, "get_draft_state", fake_get_draft_state)
+
+    result = execute_tool("get_draft_state", {"league_id": 1, "my_entry_id": None}, MagicMock())
+
+    assert "error" in result
+    assert "Draft API request failed" in result["error"]
+
+
+def test_execute_tool_get_draft_state_passes_draft_client_through(monkeypatch):
+    captured = {}
+    sentinel_draft_client = object()
+
+    def fake_get_draft_state(league_id, my_entry_id, draft_client, client):
+        captured["draft_client"] = draft_client
+        return {}
+
+    monkeypatch.setattr(draft_state, "get_draft_state", fake_get_draft_state)
+
+    execute_tool(
+        "get_draft_state",
+        {"league_id": 1, "my_entry_id": None},
+        MagicMock(),
+        draft_client=sentinel_draft_client,
+    )
+
+    assert captured["draft_client"] is sentinel_draft_client

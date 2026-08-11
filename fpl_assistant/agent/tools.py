@@ -11,8 +11,10 @@ turn into a weird outbound request.
 
 from fpl_assistant.api.client import FPLAPIError, FPLClient
 from fpl_assistant.api import tools as fpl_tools
+from fpl_assistant.api.draft_client import DraftAPIError, DraftClient
 from fpl_assistant.classic import optimize as classic_optimize
 from fpl_assistant.draft import recommend as draft_recommend
+from fpl_assistant.draft import state as draft_state
 from fpl_assistant.rag.retrieve import Retriever
 
 # FPL entity IDs are small positive integers in practice (low hundreds of
@@ -179,6 +181,44 @@ TOOL_SCHEMAS = [
         "strict": True,
     },
     {
+        "name": "get_draft_state",
+        "description": (
+            "Get the live state of a Draft league: who's drafted whom so far, "
+            "straight from the FPL Draft API (not the classic game API). Use "
+            "this before get_draft_recommendation during an actual live draft, "
+            "instead of asking the user to list every pick by hand -- returns "
+            "league_size, drafted_players (feed straight into "
+            "get_draft_recommendation's drafted_players), and a managers list "
+            "(entry_id + name) so you can help the user find their own "
+            "entry_id by matching their team/manager name. Pass my_entry_id "
+            "once you know it (or the user tells you which manager they are) "
+            "to also get my_roster (feed into current_roster). Doesn't return "
+            "seed_position -- that's not derivable from this data pre-draft, "
+            "ask the user for it separately."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "league_id": {
+                    "type": "integer",
+                    "description": "The Draft league ID (from the league's URL)",
+                },
+                "my_entry_id": {
+                    "type": ["integer", "null"],
+                    "description": (
+                        "The user's own entry_id within this league, if known -- "
+                        "look it up in a prior call's managers list by name if you "
+                        "don't have it yet. Pass null if not yet known; you'll get "
+                        "drafted_players but not my_roster."
+                    ),
+                },
+            },
+            "required": ["league_id", "my_entry_id"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+    {
         "name": "get_draft_recommendation",
         "description": (
             "Get round-by-round draft targets for a Fantasy Premier League "
@@ -187,9 +227,11 @@ TOOL_SCHEMAS = [
             "remaining round at the positions your squad still needs, "
             "predicted to still be available at that pick. Works both "
             "pre-draft (leave current_roster and drafted_players empty) and "
-            "mid-draft (pass your squad so far and everyone's picks so far "
-            "to resume from the next round). Ask the user for seed_position "
-            "and league_size if you don't have them -- don't guess."
+            "mid-draft (pass your squad so far and everyone's picks so far -- "
+            "use get_draft_state to fetch these live instead of asking the "
+            "user to list every pick by hand -- to resume from the next "
+            "round). Ask the user for seed_position and league_size if you "
+            "don't have them -- don't guess."
         ),
         "input_schema": {
             "type": "object",
@@ -323,7 +365,11 @@ TOOL_SCHEMAS = [
 
 
 def execute_tool(
-    name: str, tool_input: dict, client: FPLClient, retriever: Retriever | None = None
+    name: str,
+    tool_input: dict,
+    client: FPLClient,
+    retriever: Retriever | None = None,
+    draft_client: DraftClient | None = None,
 ) -> dict:
     """Run one tool call and return a JSON-serializable result.
 
@@ -337,6 +383,12 @@ def execute_tool(
     the assistant will have set up; search_strategy_corpus degrades to a
     tool error in that case rather than the whole orchestrator refusing to
     start.
+
+    `draft_client` is optional and defaults to None -- get_draft_state
+    constructs its own DraftClient if one isn't passed, same fallback
+    pattern as `client: FPLClient | None = None` throughout this codebase
+    (e.g. draft_recommend.get_draft_recommendation), kept as a parameter
+    here mainly so tests can inject a mock without hitting the network.
     """
     try:
         if name == "get_my_team":
@@ -383,6 +435,15 @@ def execute_tool(
             limit = tool_input["limit"] if "limit" in tool_input else 10
             limit = _validate_int(limit, "limit", 1, 50)
             return fpl_tools.search_players(query, client=client, limit=limit)
+
+        if name == "get_draft_state":
+            league_id = _validate_id(tool_input["league_id"], "league_id")
+            my_entry_id = tool_input.get("my_entry_id")
+            if my_entry_id is not None:
+                my_entry_id = _validate_id(my_entry_id, "my_entry_id")
+            return draft_state.get_draft_state(
+                league_id, my_entry_id=my_entry_id, draft_client=draft_client, client=client
+            )
 
         if name == "get_draft_recommendation":
             seed_position = _validate_id(tool_input["seed_position"], "seed_position")
@@ -440,6 +501,8 @@ def execute_tool(
         return {"error": str(exc)}
     except FPLAPIError as exc:
         return {"error": f"FPL API request failed: {exc}"}
+    except DraftAPIError as exc:
+        return {"error": f"Draft API request failed: {exc}"}
     except KeyError as exc:
         return {"error": f"Missing required field: {exc}"}
     except ValueError as exc:
