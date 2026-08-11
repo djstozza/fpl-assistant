@@ -135,11 +135,12 @@ TOOL_SCHEMAS = [
         "description": (
             "Look up FPL player IDs by name. Use this whenever you have a player's "
             "name but need their player_id for another tool (get_player_stats, "
-            "draft's current_roster/drafted_players) -- don't guess an ID from "
-            "memory, player IDs are assigned per-season and not something you can "
-            "reliably know. Matches on partial name (surname, first name, or full "
-            "name), case-insensitive. If multiple players match, use team/position "
-            "to disambiguate or ask the user."
+            "get_classic_squad_recommendation's must_include, draft's "
+            "current_roster/drafted_players) -- don't guess an ID from memory, "
+            "player IDs are assigned per-season and not something you can reliably "
+            "know. Matches on partial name (surname, first name, or full name), "
+            "case-insensitive. If multiple players match, use team/position to "
+            "disambiguate or ask the user."
         ),
         "input_schema": {
             "type": "object",
@@ -273,8 +274,20 @@ TOOL_SCHEMAS = [
                         "limit."
                     ),
                 },
+                "must_include": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": (
+                        "Player IDs that must be in the 15-man squad, e.g. if the "
+                        "user says they want a specific player regardless of "
+                        "whether they're optimal (\"I want Haaland in my team\"). "
+                        "Doesn't force them into the starting XI -- the optimizer "
+                        "still decides that. Defaults to an empty list. If you have "
+                        "a player's name but not their ID, use search_players first."
+                    ),
+                },
             },
-            "required": ["budget", "max_per_club"],
+            "required": ["budget", "max_per_club", "must_include"],
             "additionalProperties": False,
         },
         "strict": True,
@@ -376,8 +389,13 @@ def execute_tool(
             budget = _validate_number(budget, "budget", 1.0, 1000.0)
             max_per_club = tool_input["max_per_club"] if "max_per_club" in tool_input else 3
             max_per_club = _validate_int(max_per_club, "max_per_club", 1, 15)
+            must_include = tool_input["must_include"] if "must_include" in tool_input else []
+            if not isinstance(must_include, list) or not all(
+                isinstance(x, int) and not isinstance(x, bool) for x in must_include
+            ):
+                raise ToolValidationError("must_include must be a list of integers")
             result = classic_optimize.get_classic_squad_recommendation(
-                budget=budget, max_per_club=max_per_club, client=client
+                budget=budget, max_per_club=max_per_club, must_include=must_include, client=client
             )
             return result
 

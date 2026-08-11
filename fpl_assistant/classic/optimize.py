@@ -53,12 +53,25 @@ STARTING_XI_MAX = {"GKP": 1, "DEF": 5, "MID": 5, "FWD": 3}
 def get_classic_squad_recommendation(
     budget: float = DEFAULT_BUDGET,
     max_per_club: int = DEFAULT_MAX_PER_CLUB,
+    must_include: list[int] | None = None,
     client: FPLClient | None = None,
 ) -> dict:
     """A 15-man squad (2 GKP/5 DEF/5 MID/3 FWD, <= max_per_club per club,
     total price <= budget) with a starting XI chosen to maximize projected
     points -- the bench's job is just to be legal and affordable, not to
     compete with the starters for budget (see module docstring).
+
+    `must_include` (player IDs) locks specific players into the 15-man
+    squad -- e.g. "build the best squad that still has Haaland in it" --
+    without forcing them into the starting XI; the optimizer still decides
+    whether a locked player starts or benches, same as any other player,
+    since locking a spot doesn't mean overriding the points-maximizing
+    starting XI logic that's the whole point of this tool. Raises
+    ValueError up front (not a generic infeasible-solve message) if an ID
+    isn't a real, eligible player, or if two locked players share a
+    position slot with no room (e.g. 3 must_include GKPs), or a club with
+    no room under max_per_club -- these are checkable before the solve and
+    deserve a clearer error than "solver status: Infeasible".
 
     Debutants/high-variance players (see valuation.py) are eligible --
     excluding them would silently bias the squad away from every new
@@ -69,13 +82,39 @@ def get_classic_squad_recommendation(
     a price-derived estimate, and which 11 the points total is actually
     counting.
 
-    Raises ValueError if no legal 15-man squad fits the budget/club-cap
-    combination (e.g. budget too low, or max_per_club too restrictive
-    given how few clubs have enough affordable players at some position).
+    Raises ValueError if no legal 15-man squad fits the budget/club-cap/
+    must_include combination (e.g. budget too low, or max_per_club too
+    restrictive given how few clubs have enough affordable players at some
+    position).
     """
+    must_include = must_include or []
     client = client or FPLClient()
     valuations = get_player_valuations(client=client)
     candidates = [v for v in valuations if v["projected_points"] is not None]
+    candidates_by_id = {v["player_id"]: v for v in candidates}
+
+    for player_id in must_include:
+        if player_id not in candidates_by_id:
+            raise ValueError(f"must_include contains an unknown or ineligible player_id: {player_id}")
+    must_include_counts_by_position: dict[str, int] = {}
+    must_include_counts_by_club: dict[str, int] = {}
+    for player_id in must_include:
+        v = candidates_by_id[player_id]
+        must_include_counts_by_position[v["position"]] = (
+            must_include_counts_by_position.get(v["position"], 0) + 1
+        )
+        must_include_counts_by_club[v["team"]] = must_include_counts_by_club.get(v["team"], 0) + 1
+    for position, count in must_include_counts_by_position.items():
+        if count > SQUAD_SLOTS[position]:
+            raise ValueError(
+                f"must_include has {count} {position} players, but a squad only has "
+                f"{SQUAD_SLOTS[position]} {position} slots"
+            )
+    for club, count in must_include_counts_by_club.items():
+        if count > max_per_club:
+            raise ValueError(
+                f"must_include has {count} players from {club}, but max_per_club={max_per_club}"
+            )
 
     problem = pulp.LpProblem("classic_squad", pulp.LpMaximize)
     pick = {
@@ -102,6 +141,9 @@ def get_classic_squad_recommendation(
             <= max_per_club
         )
 
+    for player_id in must_include:
+        problem += pick[player_id] == 1
+
     # A player can only start if they're in the squad, and the starting
     # XI must itself be a legal formation (see STARTING_XI_MIN/MAX).
     for v in candidates:
@@ -118,9 +160,11 @@ def get_classic_squad_recommendation(
     problem.solve(pulp.PULP_CBC_CMD(msg=False))
     status = pulp.LpStatus[problem.status]
     if status != "Optimal":
+        must_include_note = f", must_include={must_include}" if must_include else ""
         raise ValueError(
-            f"No legal 15-man squad fits budget={budget}, max_per_club={max_per_club} "
-            f"(solver status: {status}). Try a higher budget or a looser max_per_club."
+            f"No legal 15-man squad fits budget={budget}, max_per_club={max_per_club}"
+            f"{must_include_note} (solver status: {status}). Try a higher budget, a "
+            "looser max_per_club, or fewer/cheaper must_include players."
         )
 
     squad = [v for v in candidates if pick[v["player_id"]].value() == 1]

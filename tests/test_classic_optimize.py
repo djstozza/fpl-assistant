@@ -230,3 +230,117 @@ def test_default_budget_and_max_per_club_used_when_not_specified():
 
     assert result["budget"] == DEFAULT_BUDGET
     assert result["max_per_club"] == DEFAULT_MAX_PER_CLUB
+
+
+def test_must_include_forces_a_suboptimal_player_into_the_squad():
+    # WorstFWD is a clearly worse pick than the other two FWD candidates
+    # (lower points, same price) -- without must_include the optimizer
+    # would never choose it.
+    outfield = []
+    next_id = 1
+    next_team = 1
+    for position, count in [("DEF", 5), ("MID", 5)]:
+        for _ in range(count):
+            outfield.append(element(next_id, f"{position}{next_id}", next_team, position, 5.0, 50))
+            next_id += 1
+            next_team += 1
+    fwds = [
+        element(next_id, "BestFWD", next_team, "FWD", 6.0, 150),
+        element(next_id + 1, "SecondFWD", next_team + 1, "FWD", 6.0, 140),
+        element(next_id + 2, "WorstFWD", next_team + 2, "FWD", 6.0, 10),
+    ]
+    gkps = [
+        element(next_id + 3, "G1", next_team + 3, "GKP", 6.0, 100),
+        element(next_id + 4, "G2", next_team + 4, "GKP", 4.0, 20),
+    ]
+    client = make_client(outfield + fwds + gkps)
+    worst_fwd_id = next_id + 2
+
+    result = get_classic_squad_recommendation(must_include=[worst_fwd_id], client=client)
+
+    names = {p["name"] for p in result["squad"]}
+    assert "WorstFWD" in names
+
+
+def test_must_include_does_not_force_starting_xi():
+    # A locked-in player still competes normally for a starting spot --
+    # must_include guarantees squad membership, not automatic selection.
+    outfield, next_id, next_team = _forced_outfield()
+    gkps = [
+        element(next_id, "BestGKP", next_team, "GKP", 6.0, 100),
+        element(next_id + 1, "WorstGKP", next_team + 1, "GKP", 4.0, 5),
+    ]
+    client = make_client(outfield + gkps)
+    worst_gkp_id = next_id + 1
+
+    result = get_classic_squad_recommendation(must_include=[worst_gkp_id], client=client)
+
+    by_name = {p["name"]: p for p in result["squad"]}
+    assert by_name["WorstGKP"]["is_starting"] is False
+    assert by_name["BestGKP"]["is_starting"] is True
+
+
+def test_must_include_accepts_multiple_players():
+    outfield, next_id, next_team = _forced_outfield()
+    gkps = [
+        element(next_id, "G1", next_team, "GKP", 6.0, 100),
+        element(next_id + 1, "G2", next_team + 1, "GKP", 4.0, 20),
+    ]
+    client = make_client(outfield + gkps)
+
+    result = get_classic_squad_recommendation(must_include=[next_id, next_id + 1], client=client)
+
+    names = {p["name"] for p in result["squad"]}
+    assert {"G1", "G2"} <= names
+
+
+def test_must_include_raises_on_unknown_player_id():
+    outfield, next_id, next_team = _forced_outfield()
+    gkps = [
+        element(next_id, "G1", next_team, "GKP", 6.0, 100),
+        element(next_id + 1, "G2", next_team + 1, "GKP", 4.0, 20),
+    ]
+    client = make_client(outfield + gkps)
+
+    with pytest.raises(ValueError, match="unknown or ineligible player_id"):
+        get_classic_squad_recommendation(must_include=[999999], client=client)
+
+
+def test_must_include_raises_when_too_many_players_at_one_position():
+    outfield, next_id, next_team = _forced_outfield()
+    gkps = [
+        element(next_id, "G1", next_team, "GKP", 6.0, 100),
+        element(next_id + 1, "G2", next_team + 1, "GKP", 4.0, 20),
+        element(next_id + 2, "G3", next_team + 2, "GKP", 4.5, 30),
+    ]
+    client = make_client(outfield + gkps)
+
+    with pytest.raises(ValueError, match="only has 2 GKP slots"):
+        get_classic_squad_recommendation(
+            must_include=[next_id, next_id + 1, next_id + 2], client=client
+        )
+
+
+def test_must_include_raises_when_too_many_players_from_one_club():
+    outfield, next_id, next_team = _forced_outfield()
+    gkps = [
+        element(next_id, "G1", next_team, "GKP", 6.0, 100),
+        element(next_id + 1, "G2", next_team + 1, "GKP", 4.0, 20),
+    ]
+    # 4 players from the same club (a team ID not already used above),
+    # exceeding the default max_per_club=3.
+    same_club_team_id = 20
+    same_club_players = [
+        element(next_id + 2, "C1", same_club_team_id, "MID", 5.0, 50),
+        element(next_id + 3, "C2", same_club_team_id, "MID", 5.0, 50),
+        element(next_id + 4, "C3", same_club_team_id, "MID", 5.0, 50),
+        element(next_id + 5, "C4", same_club_team_id, "MID", 5.0, 50),
+    ]
+    client = make_client(outfield + gkps + same_club_players)
+
+    with pytest.raises(ValueError, match="max_per_club=3"):
+        get_classic_squad_recommendation(
+            must_include=[next_id + 2, next_id + 3, next_id + 4, next_id + 5], client=client
+        )
+
+

@@ -40,9 +40,10 @@ mid-draft, leave them empty for pre-draft planning. For Classic FPL squad \
 building (budget-constrained, not a draft), use \
 get_classic_squad_recommendation instead -- it optimizes a 15-man squad's \
 starting XI within a budget (default £100.0m) and per-club cap, unrelated \
-to the draft tool's turn-order/scarcity logic. Use search_players to \
-resolve a player's name to the ID other tools need -- never guess an ID \
-from memory.
+to the draft tool's turn-order/scarcity logic; pass must_include if the \
+user wants a specific player regardless of whether they're optimal. Use \
+search_players to resolve a player's name to the ID these tools need -- \
+never guess an ID from memory.
 
 Ground every factual claim in a tool call -- don't guess at prices, form, \
 fixtures, or strategy conventions from memory. If a question needs a team ID, \

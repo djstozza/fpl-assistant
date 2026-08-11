@@ -309,25 +309,27 @@ def test_execute_tool_search_strategy_corpus_success():
 def test_execute_tool_get_classic_squad_recommendation_success(monkeypatch):
     captured = {}
 
-    def fake_optimize(budget, max_per_club, client):
-        captured.update(budget=budget, max_per_club=max_per_club)
+    def fake_optimize(budget, max_per_club, must_include, client):
+        captured.update(budget=budget, max_per_club=max_per_club, must_include=must_include)
         return {"squad": [], "total_cost": 0.0, "starting_xi_projected_points": 0.0, "budget": budget, "max_per_club": max_per_club}
 
     monkeypatch.setattr(classic_optimize, "get_classic_squad_recommendation", fake_optimize)
 
     result = execute_tool(
-        "get_classic_squad_recommendation", {"budget": 95.0, "max_per_club": 2}, MagicMock()
+        "get_classic_squad_recommendation",
+        {"budget": 95.0, "max_per_club": 2, "must_include": [411]},
+        MagicMock(),
     )
 
     assert "error" not in result
-    assert captured == {"budget": 95.0, "max_per_club": 2}
+    assert captured == {"budget": 95.0, "max_per_club": 2, "must_include": [411]}
 
 
 def test_execute_tool_get_classic_squad_recommendation_defaults_optional_fields(monkeypatch):
     captured = {}
 
-    def fake_optimize(budget, max_per_club, client):
-        captured.update(budget=budget, max_per_club=max_per_club)
+    def fake_optimize(budget, max_per_club, must_include, client):
+        captured.update(budget=budget, max_per_club=max_per_club, must_include=must_include)
         return {"squad": []}
 
     monkeypatch.setattr(classic_optimize, "get_classic_squad_recommendation", fake_optimize)
@@ -335,7 +337,35 @@ def test_execute_tool_get_classic_squad_recommendation_defaults_optional_fields(
     result = execute_tool("get_classic_squad_recommendation", {}, MagicMock())
 
     assert "error" not in result
-    assert captured == {"budget": classic_optimize.DEFAULT_BUDGET, "max_per_club": 3}
+    assert captured == {
+        "budget": classic_optimize.DEFAULT_BUDGET,
+        "max_per_club": 3,
+        "must_include": [],
+    }
+
+
+def test_execute_tool_get_classic_squad_recommendation_rejects_non_list_must_include():
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"must_include": "not-a-list"}, MagicMock()
+    )
+    assert "error" in result
+    assert "must_include" in result["error"]
+
+
+def test_execute_tool_get_classic_squad_recommendation_rejects_non_integer_must_include_items():
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"must_include": [411, "haaland"]}, MagicMock()
+    )
+    assert "error" in result
+    assert "must_include" in result["error"]
+
+
+def test_execute_tool_get_classic_squad_recommendation_rejects_bool_in_must_include():
+    result = execute_tool(
+        "get_classic_squad_recommendation", {"must_include": [411, True]}, MagicMock()
+    )
+    assert "error" in result
+    assert "must_include" in result["error"]
 
 
 def test_execute_tool_get_classic_squad_recommendation_rejects_non_numeric_budget():
