@@ -195,6 +195,145 @@ def test_get_price_changes_splits_risers_and_fallers(bootstrap_static):
     assert result["fallers"][0]["name"] == "Palmer"
 
 
+def test_search_players_matches_web_name_case_insensitively(bootstrap_static):
+    client = make_mock_client(bootstrap_static)
+
+    result = tools.search_players("saka", client=client)
+
+    assert [m["name"] for m in result["matches"]] == ["Saka"]
+    assert result["matches"][0]["player_id"] == 100
+    assert result["matches"][0]["team"] == "Arsenal"
+    assert result["matches"][0]["position"] == "MID"
+
+
+def test_search_players_matches_first_name():
+    # web_name alone ("Saka") wouldn't match a first-name query -- this
+    # pins down that first_name/second_name are searched too.
+    bootstrap = {
+        "teams": [{"id": 1, "name": "Arsenal"}],
+        "elements": [
+            {
+                "id": 100,
+                "web_name": "Saka",
+                "first_name": "Bukayo",
+                "second_name": "Saka",
+                "team": 1,
+                "element_type": 3,
+                "now_cost": 100,
+            }
+        ],
+    }
+    client = make_mock_client(bootstrap)
+
+    result = tools.search_players("bukayo", client=client)
+
+    assert [m["name"] for m in result["matches"]] == ["Saka"]
+
+
+def test_search_players_matches_full_name():
+    bootstrap = {
+        "teams": [{"id": 1, "name": "Man City"}],
+        "elements": [
+            {
+                "id": 411,
+                "web_name": "Haaland",
+                "first_name": "Erling",
+                "second_name": "Haaland",
+                "team": 1,
+                "element_type": 4,
+                "now_cost": 155,
+            }
+        ],
+    }
+    client = make_mock_client(bootstrap)
+
+    result = tools.search_players("erling haaland", client=client)
+
+    assert [m["name"] for m in result["matches"]] == ["Haaland"]
+
+
+def test_search_players_matches_accented_name_from_plain_query():
+    # A query typed on a plain keyboard ("guehi") must still match a
+    # player whose real name has an accent ("Guéhi") -- most of the
+    # pool's names have one.
+    bootstrap = {
+        "teams": [{"id": 1, "name": "Man City"}],
+        "elements": [
+            {
+                "id": 388,
+                "web_name": "Guéhi",
+                "first_name": "Marc",
+                "second_name": "Guéhi",
+                "team": 1,
+                "element_type": 2,
+                "now_cost": 60,
+            }
+        ],
+    }
+    client = make_mock_client(bootstrap)
+
+    result = tools.search_players("guehi", client=client)
+
+    assert [m["name"] for m in result["matches"]] == ["Guéhi"]
+
+
+def test_search_players_matches_turkish_dotless_i_from_plain_query():
+    # NFKD alone doesn't handle this one: i/I are distinct base letters
+    # from Turkish ı/İ, not accented variants, so they need an explicit
+    # substitution before the accent-stripping pass -- confirmed as a
+    # real, separate gap while fixing the accent-insensitivity issue.
+    bootstrap = {
+        "teams": [{"id": 1, "name": "Fulham"}],
+        "elements": [
+            {
+                "id": 500,
+                "web_name": "Kadıoğlu",
+                "first_name": "Ferdi",
+                "second_name": "Kadıoğlu",
+                "team": 1,
+                "element_type": 2,
+                "now_cost": 45,
+            }
+        ],
+    }
+    client = make_mock_client(bootstrap)
+
+    result = tools.search_players("kadioglu", client=client)
+
+    assert [m["name"] for m in result["matches"]] == ["Kadıoğlu"]
+
+
+def test_search_players_returns_no_matches_for_unknown_query(bootstrap_static):
+    client = make_mock_client(bootstrap_static)
+
+    result = tools.search_players("nobody-with-this-name", client=client)
+
+    assert result["matches"] == []
+
+
+def test_search_players_respects_limit():
+    bootstrap = {
+        "teams": [{"id": 1, "name": "Arsenal"}],
+        "elements": [
+            {
+                "id": i,
+                "web_name": f"Player{i}",
+                "first_name": "A",
+                "second_name": f"Player{i}",
+                "team": 1,
+                "element_type": 3,
+                "now_cost": 50,
+            }
+            for i in range(5)
+        ],
+    }
+    client = make_mock_client(bootstrap)
+
+    result = tools.search_players("player", client=client, limit=2)
+
+    assert len(result["matches"]) == 2
+
+
 # -- promoted-club fixture-confidence flagging -------------------------------
 
 PROMOTION_PRE_SEASON_EVENTS = [{"id": 1, "is_current": False, "is_next": True, "finished": False}]

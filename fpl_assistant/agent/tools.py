@@ -131,6 +131,34 @@ TOOL_SCHEMAS = [
         "strict": True,
     },
     {
+        "name": "search_players",
+        "description": (
+            "Look up FPL player IDs by name. Use this whenever you have a player's "
+            "name but need their player_id for another tool (get_player_stats, "
+            "draft's current_roster/drafted_players) -- don't guess an ID from "
+            "memory, player IDs are assigned per-season and not something you can "
+            "reliably know. Matches on partial name (surname, first name, or full "
+            "name), case-insensitive. If multiple players match, use team/position "
+            "to disambiguate or ask the user."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "query": {
+                    "type": "string",
+                    "description": "Player name or partial name to search for, e.g. 'Haaland'",
+                },
+                "limit": {
+                    "type": "integer",
+                    "description": "Max matches to return, e.g. 10",
+                },
+            },
+            "required": ["query", "limit"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+    {
         "name": "get_price_changes",
         "description": (
             "Get the biggest recent price risers and fallers across all FPL "
@@ -307,6 +335,14 @@ def execute_tool(
             limit = tool_input["limit"] if "limit" in tool_input else 10
             limit = _validate_int(limit, "limit", 1, 100)
             return fpl_tools.get_price_changes(client=client, limit=limit)
+
+        if name == "search_players":
+            query = tool_input["query"]
+            if not isinstance(query, str) or not query.strip():
+                raise ToolValidationError("query must be a non-empty string")
+            limit = tool_input["limit"] if "limit" in tool_input else 10
+            limit = _validate_int(limit, "limit", 1, 50)
+            return fpl_tools.search_players(query, client=client, limit=limit)
 
         if name == "get_draft_recommendation":
             seed_position = _validate_id(tool_input["seed_position"], "seed_position")

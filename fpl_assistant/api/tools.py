@@ -9,9 +9,29 @@ v1 scope: read-only, public team-ID endpoints only. Anything needing login
 guessed at -- see the auth notes in ARCHITECTURE.md.
 """
 
+import unicodedata
+
 from fpl_assistant.api.client import FPLAPIError, FPLClient
 
 POSITIONS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
+
+
+def _normalize_for_search(text: str) -> str:
+    """Lowercase and strip accents (e.g. "Guéhi" -> "guehi") so a query
+    typed on a plain keyboard still matches -- most players in the pool
+    have an accented name (Guéhi, Şeşko, Kadıoğlu, Le Fée, ...) and users
+    won't reliably type the accent.
+
+    Turkish dotless/dotted I (ı/İ) are replaced explicitly before the
+    NFKD pass -- verified live this is needed, not redundant: unlike an
+    accented letter (e.g. é = e + a combining mark NFKD can strip), ı/İ
+    are distinct base letters with no such decomposition, so NFKD alone
+    leaves "Kadıoğlu" as "kadıoglu", still not matching a plain-keyboard
+    "kadioglu".
+    """
+    text = text.replace("ı", "i").replace("İ", "I")
+    decomposed = unicodedata.normalize("NFKD", text)
+    return "".join(ch for ch in decomposed if not unicodedata.combining(ch)).lower()
 
 
 def _current_event(bootstrap: dict) -> int:
@@ -272,3 +292,46 @@ def get_price_changes(client: FPLClient | None = None, limit: int = 10) -> dict:
     fallers = [_fmt(e) for e in reversed(changed) if e["cost_change_event"] < 0][:limit]
 
     return {"risers": risers, "fallers": fallers}
+
+
+def search_players(query: str, client: FPLClient | None = None, limit: int = 10) -> dict:
+    """Case- and accent-insensitive substring search over player names,
+    returning enough per match (player_id, team, position, price) to
+    disambiguate same-name results and to feed straight into tools that
+    take a player_id -- get_player_stats, draft's current_roster/
+    drafted_players. Closes a real gap: those tools all take an ID, but
+    nothing let the agent turn a name the user typed into one.
+
+    Matches against web_name (the short/display name FPL shows -- usually
+    a surname, e.g. "Haaland") as well as first_name/second_name (so a
+    full-name query like "Erling Haaland" or a first-name-only query still
+    matches, not just the display name). Matching against a player's full
+    name, not just web_name, worked out to be necessary, not a nicety --
+    web_name alone misses e.g. a query for a player commonly known by
+    their first name.
+    """
+    client = client or FPLClient()
+    bootstrap = client.get_bootstrap_static()
+    teams_by_id = _index_by_id(bootstrap["teams"])
+
+    needle = _normalize_for_search(query.strip())
+    matches = []
+    for element in bootstrap["elements"]:
+        haystacks = [
+            element["web_name"],
+            element["first_name"],
+            element["second_name"],
+            f"{element['first_name']} {element['second_name']}",
+        ]
+        if any(needle in _normalize_for_search(h) for h in haystacks):
+            matches.append(
+                {
+                    "player_id": element["id"],
+                    "name": element["web_name"],
+                    "team": teams_by_id[element["team"]]["name"],
+                    "position": POSITIONS[element["element_type"]],
+                    "price": element["now_cost"] / 10,
+                }
+            )
+
+    return {"query": query, "matches": matches[:limit]}

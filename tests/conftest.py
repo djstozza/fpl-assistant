@@ -26,6 +26,8 @@ def bootstrap_static():
             {
                 "id": 100,
                 "web_name": "Saka",
+                "first_name": "Bukayo",
+                "second_name": "Saka",
                 "team": 1,
                 "element_type": 3,
                 "now_cost": 100,
@@ -41,6 +43,8 @@ def bootstrap_static():
             {
                 "id": 200,
                 "web_name": "Palmer",
+                "first_name": "Cole",
+                "second_name": "Palmer",
                 "team": 2,
                 "element_type": 3,
                 "now_cost": 105,

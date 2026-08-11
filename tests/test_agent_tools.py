@@ -383,3 +383,50 @@ def test_execute_tool_get_classic_squad_recommendation_wraps_domain_value_error(
 
     assert "error" in result
     assert "No legal 15-man squad fits" in result["error"]
+
+
+def test_execute_tool_search_players_success(monkeypatch):
+    monkeypatch.setattr(
+        "fpl_assistant.agent.tools.fpl_tools.search_players",
+        lambda query, client, limit: {"query": query, "matches": [{"player_id": 411, "name": "Haaland"}]},
+    )
+
+    result = execute_tool("search_players", {"query": "haaland", "limit": 10}, MagicMock())
+
+    assert "error" not in result
+    assert result["matches"] == [{"player_id": 411, "name": "Haaland"}]
+
+
+def test_execute_tool_search_players_rejects_empty_query():
+    result = execute_tool("search_players", {"query": "   "}, MagicMock())
+    assert "error" in result
+    assert "query" in result["error"]
+
+
+def test_execute_tool_search_players_rejects_missing_query():
+    result = execute_tool("search_players", {}, MagicMock())
+    assert "error" in result
+    assert "Missing required field" in result["error"]
+
+
+def test_execute_tool_search_players_defaults_limit(monkeypatch):
+    captured = {}
+
+    def fake_search(query, client, limit):
+        captured.update(query=query, limit=limit)
+        return {"query": query, "matches": []}
+
+    monkeypatch.setattr("fpl_assistant.agent.tools.fpl_tools.search_players", fake_search)
+
+    result = execute_tool("search_players", {"query": "haaland"}, MagicMock())
+
+    assert "error" not in result
+    assert captured == {"query": "haaland", "limit": 10}
+
+
+def test_execute_tool_search_players_rejects_limit_out_of_range():
+    result = execute_tool("search_players", {"query": "haaland", "limit": 0}, MagicMock())
+    assert "error" in result
+    assert "limit" in result["error"]
+
+
