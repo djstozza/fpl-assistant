@@ -170,6 +170,51 @@ def test_get_player_stats_handles_debutant_with_no_history_or_xg(bootstrap_stati
     assert result["recent_history"] == []
 
 
+def test_get_player_stats_availability_note_none_when_available(bootstrap_static):
+    client = make_mock_client(bootstrap_static, element_summary={"history": []})
+
+    result = tools.get_player_stats(100, client=client)
+
+    assert result["availability_note"] is None
+
+
+def test_get_player_stats_availability_note_set_when_injured():
+    injured = {
+        "id": 100,
+        "web_name": "Injured",
+        "team": 1,
+        "element_type": 3,
+        "now_cost": 100,
+        "form": "0.0",
+        "total_points": 50,
+        "minutes": 900,
+        "selected_by_percent": "35.2",
+        "expected_goals": "5.5",
+        "expected_assists": "4.2",
+        "cost_change_event": 0,
+        "cost_change_start": 0,
+        "status": "i",
+        "news": "Hamstring injury - Unknown return date",
+        "penalties_order": None,
+        "direct_freekicks_order": None,
+        "corners_and_indirect_freekicks_order": None,
+    }
+    bootstrap = {"teams": [{"id": 1, "name": "Arsenal"}], "elements": [injured]}
+    client = make_mock_client(bootstrap, element_summary={"history": []})
+
+    result = tools.get_player_stats(100, client=client)
+
+    assert result["availability_note"] == "Hamstring injury - Unknown return date"
+
+
+def test_get_player_stats_set_piece_duties(bootstrap_static):
+    client = make_mock_client(bootstrap_static, element_summary={"history": []})
+
+    result = tools.get_player_stats(200, client=client)
+
+    assert result["set_piece_duties"] == ["penalties"]
+
+
 def test_get_price_changes_returns_empty_lists_when_nothing_has_moved(bootstrap_static):
     unchanged = {
         **bootstrap_static,

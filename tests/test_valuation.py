@@ -27,7 +27,20 @@ def make_client(events, elements):
     return client
 
 
-def element(id_, name, team, element_type, now_cost, total_points, clean_sheets=0):
+def element(
+    id_,
+    name,
+    team,
+    element_type,
+    now_cost,
+    total_points,
+    clean_sheets=0,
+    status="a",
+    news="",
+    penalties_order=None,
+    direct_freekicks_order=None,
+    corners_and_indirect_freekicks_order=None,
+):
     return {
         "id": id_,
         "web_name": name,
@@ -36,6 +49,11 @@ def element(id_, name, team, element_type, now_cost, total_points, clean_sheets=
         "now_cost": now_cost,
         "total_points": total_points,
         "clean_sheets": clean_sheets,
+        "status": status,
+        "news": news,
+        "penalties_order": penalties_order,
+        "direct_freekicks_order": direct_freekicks_order,
+        "corners_and_indirect_freekicks_order": corners_and_indirect_freekicks_order,
     }
 
 
@@ -342,3 +360,86 @@ def test_default_client_constructed_when_none_passed(monkeypatch):
     result = get_player_valuations()
 
     assert result[0]["name"] == "Raya"
+
+
+# -- departed players / availability / set-piece duties --------------------
+
+
+def test_departed_players_excluded_entirely():
+    # Regression for a real bug found live: Chalobah ("Has joined Como
+    # permanently") was still being valued as a trustworthy Chelsea DEF
+    # option -- status="u" means definitively left, not just injured/
+    # doubtful, and must not appear in the pool at all.
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(1, "Departed", 1, 2, 55, 136, status="u", news="Has joined Como permanently"),
+            element(2, "StillHere", 1, 2, 55, 100),
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+
+    assert {v["name"] for v in result} == {"StillHere"}
+
+
+def test_availability_note_none_for_available_player():
+    client = make_client(PRE_SEASON_EVENTS, [element(1, "Fit", 1, 1, 60, 162, status="a")])
+
+    result = get_player_valuations(client=client)
+
+    assert result[0]["availability_note"] is None
+
+
+def test_availability_note_set_for_injured_player():
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(
+                1, "Injured", 1, 2, 55, 130, status="i", news="Back injury - Unknown return date"
+            )
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+
+    assert result[0]["availability_note"] == "Back injury - Unknown return date"
+
+
+def test_availability_note_falls_back_to_status_when_news_empty():
+    client = make_client(PRE_SEASON_EVENTS, [element(1, "Doubtful", 1, 2, 55, 130, status="d")])
+
+    result = get_player_valuations(client=client)
+
+    assert result[0]["availability_note"] == "status: d"
+
+
+def test_set_piece_duties_lists_first_choice_roles():
+    client = make_client(
+        PRE_SEASON_EVENTS,
+        [
+            element(
+                1,
+                "SetPieceTaker",
+                1,
+                3,
+                80,
+                150,
+                penalties_order=1,
+                direct_freekicks_order=1,
+                corners_and_indirect_freekicks_order=2,
+            )
+        ],
+    )
+
+    result = get_player_valuations(client=client)
+
+    assert result[0]["set_piece_duties"] == ["penalties", "free_kicks"]
+
+
+def test_set_piece_duties_empty_when_not_first_choice_any_duty():
+    client = make_client(PRE_SEASON_EVENTS, [element(1, "NoDuties", 1, 3, 60, 100)])
+
+    result = get_player_valuations(client=client)
+
+    assert result[0]["set_piece_duties"] == []

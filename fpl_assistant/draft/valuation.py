@@ -79,12 +79,26 @@ claim the same confidence in it.
 """
 
 from fpl_assistant.api.client import FPLClient
-from fpl_assistant.api.tools import POSITIONS
+from fpl_assistant.api.tools import POSITIONS, _availability_note, _set_piece_duties
 
 # Positions where prior clean_sheets is a validated better predictor of
 # next-season points than raw prior_points -- see module docstring. DEF
 # was here too until a larger backtest sample showed the edge didn't hold.
 CLEAN_SHEET_PROJECTION_POSITIONS = {"GKP"}
+
+# bootstrap-static's status code for a player who has definitively left
+# their listed club (permanent transfer out or a season-long loan away) --
+# distinct from "i"/"s"/"d" (injured/suspended/doubtful), who are still on
+# the club's books and can still be legitimately drafted/selected, just
+# with some near-term availability risk (see _availability_note). Verified
+# live this was a real bug, not theoretical: Chalobah ("Has joined Como
+# permanently") was valued at 136 projected points as a trustworthy
+# Chelsea DEF option despite no longer playing in the Premier League at
+# all -- bootstrap-static's `removed` field, which would be the more
+# obvious flag to check, stays False for these players (FPL hasn't purged
+# them from the endpoint), so `status` is the only live signal that
+# actually catches this.
+DEPARTED_STATUS = "u"
 
 
 def _season_has_started(bootstrap: dict) -> bool:
@@ -114,13 +128,17 @@ def _fit_linear(xy_pairs: list[tuple[float, float]]) -> tuple[float, float]:
 
 def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
     """One valuation entry per player, ranked by projected_points descending.
+    Players who have definitively left their listed club (see
+    DEPARTED_STATUS) are excluded entirely, not just flagged.
 
     Each entry: player_id, name, team, position, price, last_season_points
     (raw total_points signal, None if unavailable -- never backfilled,
     stays honest about what actually happened), last_season_clean_sheets
     (same deal, raw signal), projected_points (the value actually used
     for ranking -- see module docstring for how it's derived per
-    position), high_variance.
+    position), high_variance, availability_note (injury/suspension/doubt,
+    None if fully available -- see _availability_note), set_piece_duties
+    (see _set_piece_duties).
     """
     client = client or FPLClient()
     bootstrap = client.get_bootstrap_static()
@@ -130,6 +148,8 @@ def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
 
     valuations = []
     for element in bootstrap["elements"]:
+        if element["status"] == DEPARTED_STATUS:
+            continue
         last_season_points = element["total_points"] if pre_season else None
         last_season_clean_sheets = element["clean_sheets"] if pre_season else None
         projected_points = last_season_points or None
@@ -144,6 +164,8 @@ def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
                 "last_season_clean_sheets": last_season_clean_sheets,
                 "projected_points": projected_points,
                 "high_variance": projected_points is None,
+                "availability_note": _availability_note(element),
+                "set_piece_duties": _set_piece_duties(element),
             }
         )
 

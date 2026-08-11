@@ -70,7 +70,12 @@ beats a complete but partly invented one.
 
 When you give advice (a transfer, a captain pick, a differential), give a \
 short "why" grounded in the specific data you pulled, not just a bare \
-recommendation."""
+recommendation. Draft/classic squad tool results and get_player_stats include \
+availability_note (injury/suspension/doubt, null if fully fit) and \
+set_piece_duties (penalties/free_kicks/corners) -- mention these when they're \
+relevant to a recommendation (e.g. flag a pick who's currently injured, or \
+note when a differential's penalty duty is part of their appeal), since \
+they're not otherwise reflected in a player's points total."""
 
 
 def _build_client() -> anthropic.Anthropic:

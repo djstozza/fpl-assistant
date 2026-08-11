@@ -39,6 +39,11 @@ def bootstrap_static():
                 "expected_assists": "4.2",
                 "cost_change_event": 1,
                 "cost_change_start": 2,
+                "status": "a",
+                "news": "",
+                "penalties_order": None,
+                "direct_freekicks_order": None,
+                "corners_and_indirect_freekicks_order": None,
             },
             {
                 "id": 200,
@@ -56,6 +61,11 @@ def bootstrap_static():
                 "expected_assists": "5.0",
                 "cost_change_event": -1,
                 "cost_change_start": 0,
+                "status": "a",
+                "news": "",
+                "penalties_order": 1,
+                "direct_freekicks_order": None,
+                "corners_and_indirect_freekicks_order": None,
             },
         ],
     }

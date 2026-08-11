@@ -16,6 +16,39 @@ from fpl_assistant.api.client import FPLAPIError, FPLClient
 POSITIONS = {1: "GKP", 2: "DEF", 3: "MID", 4: "FWD"}
 
 
+def _availability_note(element: dict) -> str | None:
+    """Human-readable availability concern (injury/suspension/doubt), or
+    None if fully available -- surfaced, not baked into any projection: a
+    preseason knock doesn't necessarily invalidate a full-season
+    projection, and this project doesn't have a backtested basis for how
+    much to discount a projection by by availability (see draft/
+    valuation.py's module docstring on not trusting an unvalidated
+    signal). Explainability over silent adjustment.
+    """
+    if element["status"] == "a":
+        return None
+    news = element["news"].strip()
+    return news if news else f"status: {element['status']}"
+
+
+def _set_piece_duties(element: dict) -> list[str]:
+    """Which of penalties/free-kicks/corners this player is their club's
+    first-choice taker for -- direct from bootstrap-static's *_order
+    fields (1 = first choice), not inferred. Informational for
+    explainability (ARCHITECTURE.md's "every recommendation should come
+    with a short why"), not a scoring input -- last season's raw points
+    already reflect whatever set-piece involvement they had.
+    """
+    duties = []
+    if element["penalties_order"] == 1:
+        duties.append("penalties")
+    if element["direct_freekicks_order"] == 1:
+        duties.append("free_kicks")
+    if element["corners_and_indirect_freekicks_order"] == 1:
+        duties.append("corners")
+    return duties
+
+
 def _normalize_for_search(text: str) -> str:
     """Lowercase and strip accents (e.g. "Guéhi" -> "guehi") so a query
     typed on a plain keyboard still matches -- most players in the pool
@@ -225,7 +258,10 @@ def get_fixtures(team_id: int, num_gameweeks: int = 5, client: FPLClient | None 
 
 
 def get_player_stats(player_id: int, client: FPLClient | None = None) -> dict:
-    """Form, expected goals/assists, minutes, and recent price movement for one player."""
+    """Form, expected goals/assists, minutes, recent price movement,
+    availability (injury/suspension/doubt), and set-piece duties for one
+    player.
+    """
     client = client or FPLClient()
     bootstrap = client.get_bootstrap_static()
     elements_by_id = _index_by_id(bootstrap["elements"])
@@ -262,6 +298,8 @@ def get_player_stats(player_id: int, client: FPLClient | None = None) -> dict:
         "expected_assists_season": element.get("expected_assists"),
         "price_change_event": element["cost_change_event"] / 10,
         "price_change_season": element["cost_change_start"] / 10,
+        "availability_note": _availability_note(element),
+        "set_piece_duties": _set_piece_duties(element),
         "recent_history": recent_history,
     }
 

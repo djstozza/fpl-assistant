@@ -95,8 +95,11 @@ TOOL_SCHEMAS = [
     {
         "name": "get_player_stats",
         "description": (
-            "Get form, season totals, expected goals/assists, price, and recent "
-            "gameweek-by-gameweek history for a single player, by FPL player ID."
+            "Get form, season totals, expected goals/assists, price, recent "
+            "gameweek-by-gameweek history, current availability (injury/"
+            "suspension/doubt, null if fully fit), and set-piece duties "
+            "(penalties/free_kicks/corners this player takes for their club, if "
+            "any) for a single player, by FPL player ID."
         ),
         "input_schema": {
             "type": "object",
