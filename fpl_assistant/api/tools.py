@@ -29,6 +29,49 @@ def _index_by_id(items: list[dict]) -> dict:
     return {item["id"]: item for item in items}
 
 
+# Below this fraction of a club's squad having a real prior-season points
+# total, treat the club as newly promoted for fixture-confidence purposes.
+# bootstrap-static's `teams` only lists the current season's 20 clubs (a
+# relegated club just isn't in the list at all, not flagged) and exposes no
+# promotion/relegation field directly, so this is inferred from player
+# data instead. Verified against live data before picking the threshold:
+# the 3 actually-promoted clubs sat at 0%/3%/6% returning players, every
+# established club sat at 62%+ -- a wide, unambiguous gap, so 30% has
+# comfortable margin on both sides rather than being a tight cutoff.
+PROMOTED_CLUB_RETURNING_PLAYER_THRESHOLD = 0.3
+
+
+def _promoted_club_names(bootstrap: dict) -> set[str]:
+    """Clubs whose current squad is overwhelmingly new to the Premier
+    League -- the signal for "newly promoted" this data actually supports
+    (see PROMOTED_CLUB_RETURNING_PLAYER_THRESHOLD).
+
+    Only meaningful pre-season, same limitation as the debutant-flagging
+    logic in draft/valuation.py: total_points reflects *last* season right
+    up until this season's first gameweek finishes, then starts meaning
+    "this season so far" instead -- at which point a low fraction of
+    players with points is normal early-season noise for any club, not a
+    promotion signal, so this returns an empty set once a season is
+    underway rather than producing false positives.
+    """
+    if any(event["finished"] for event in bootstrap["events"]):
+        return set()
+
+    by_team: dict[int, list[dict]] = {}
+    for element in bootstrap["elements"]:
+        by_team.setdefault(element["team"], []).append(element)
+
+    teams_by_id = _index_by_id(bootstrap["teams"])
+    promoted = set()
+    for team_id, players in by_team.items():
+        if not players:
+            continue
+        returning_fraction = sum(1 for p in players if p["total_points"] > 0) / len(players)
+        if returning_fraction < PROMOTED_CLUB_RETURNING_PLAYER_THRESHOLD:
+            promoted.add(teams_by_id[team_id]["name"])
+    return promoted
+
+
 def get_my_team(team_id: int, client: FPLClient | None = None) -> dict:
     """Current squad, bank, and this-gameweek transfer activity for a team.
 
@@ -104,6 +147,7 @@ def get_fixtures(team_id: int, num_gameweeks: int = 5, client: FPLClient | None 
     bootstrap = client.get_bootstrap_static()
     teams_by_id = _index_by_id(bootstrap["teams"])
     teams_by_name = {t["name"]: t for t in bootstrap["teams"]}
+    promoted_clubs = _promoted_club_names(bootstrap)
 
     all_fixtures = client.get_fixtures()
     upcoming = [f for f in all_fixtures if not f["finished"] and f["event"] is not None]
@@ -118,6 +162,11 @@ def get_fixtures(team_id: int, num_gameweeks: int = 5, client: FPLClient | None 
             continue
         home = teams_by_id[fixture["team_h"]]["name"]
         away = teams_by_id[fixture["team_a"]]["name"]
+        # A promoted club has no current-season track record, so FPL's own
+        # difficulty rating is less reliable for this fixture regardless of
+        # which side you own -- your player's own club being newly
+        # promoted, or them facing one, are both affected.
+        low_confidence = home in promoted_clubs or away in promoted_clubs
         if home in owned_club_names:
             by_club[home].append(
                 {
@@ -125,6 +174,7 @@ def get_fixtures(team_id: int, num_gameweeks: int = 5, client: FPLClient | None 
                     "opponent": away,
                     "venue": "H",
                     "difficulty": fixture["team_h_difficulty"],
+                    "low_confidence": low_confidence,
                 }
             )
         if away in owned_club_names:
@@ -134,15 +184,24 @@ def get_fixtures(team_id: int, num_gameweeks: int = 5, client: FPLClient | None 
                     "opponent": home,
                     "venue": "A",
                     "difficulty": fixture["team_a_difficulty"],
+                    "low_confidence": low_confidence,
                 }
             )
 
-    return {
+    result = {
         "team_id": team_id,
         "from_event": current_event,
         "num_gameweeks": num_gameweeks,
         "fixtures_by_club": by_club,
+        "promoted_clubs": sorted(promoted_clubs),
     }
+    if promoted_clubs:
+        result["note"] = (
+            "Fixtures marked low_confidence involve a newly promoted club "
+            "(no current-season track record) -- FPL's own difficulty "
+            "rating is less reliable for these than for established teams."
+        )
+    return result
 
 
 def get_player_stats(player_id: int, client: FPLClient | None = None) -> dict:

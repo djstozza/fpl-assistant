@@ -193,3 +193,120 @@ def test_get_price_changes_splits_risers_and_fallers(bootstrap_static):
     assert result["risers"][0]["name"] == "Saka"
     assert len(result["fallers"]) == 1
     assert result["fallers"][0]["name"] == "Palmer"
+
+
+# -- promoted-club fixture-confidence flagging -------------------------------
+
+PROMOTION_PRE_SEASON_EVENTS = [{"id": 1, "is_current": False, "is_next": True, "finished": False}]
+PROMOTION_IN_SEASON_EVENTS = [
+    {"id": 1, "is_current": False, "is_next": False, "finished": True},
+    {"id": 2, "is_current": True, "is_next": False, "finished": False},
+]
+
+
+def _squad_element(id_, team, total_points):
+    return {
+        "id": id_,
+        "web_name": f"Player{id_}",
+        "team": team,
+        "element_type": 3,
+        "now_cost": 50,
+        "form": "0.0",
+        "total_points": total_points,
+        "minutes": 0,
+        "selected_by_percent": "0.0",
+        "expected_goals": "0.0",
+        "expected_assists": "0.0",
+        "cost_change_event": 0,
+        "cost_change_start": 0,
+    }
+
+
+def _promotion_bootstrap():
+    """3 teams, pre-season: Arsenal/Chelsea established (mostly players
+    with real prior-season points), Hull City newly promoted (none do).
+    """
+    teams = [
+        {"id": 1, "name": "Arsenal"},
+        {"id": 2, "name": "Chelsea"},
+        {"id": 3, "name": "Hull City"},
+    ]
+    elements = []
+    eid = 1
+    for i in range(10):  # Arsenal: 8/10 returning
+        elements.append(_squad_element(eid, 1, 50 if i < 8 else 0))
+        eid += 1
+    for i in range(10):  # Chelsea: 9/10 returning
+        elements.append(_squad_element(eid, 2, 40 if i < 9 else 0))
+        eid += 1
+    for _ in range(10):  # Hull City: 0/10 returning -- promoted
+        elements.append(_squad_element(eid, 3, 0))
+        eid += 1
+    return {"events": PROMOTION_PRE_SEASON_EVENTS, "teams": teams, "elements": elements}
+
+
+def test_promoted_club_names_identifies_low_returning_fraction_clubs():
+    promoted = tools._promoted_club_names(_promotion_bootstrap())
+
+    assert promoted == {"Hull City"}
+
+
+def test_promoted_club_names_empty_once_season_has_started():
+    bootstrap = _promotion_bootstrap()
+    bootstrap["events"] = PROMOTION_IN_SEASON_EVENTS
+
+    assert tools._promoted_club_names(bootstrap) == set()
+
+
+def test_promoted_club_names_does_not_crash_on_team_with_no_players():
+    bootstrap = _promotion_bootstrap()
+    bootstrap["teams"].append({"id": 4, "name": "Empty FC"})
+
+    promoted = tools._promoted_club_names(bootstrap)
+
+    assert "Empty FC" not in promoted
+
+
+def test_get_fixtures_flags_low_confidence_for_promoted_club_fixtures():
+    bootstrap = _promotion_bootstrap()
+    fixtures = [
+        # Arsenal (owned) at home to Hull City (promoted).
+        {"event": 1, "finished": False, "team_h": 1, "team_a": 3, "team_h_difficulty": 2, "team_a_difficulty": 4},
+        # Chelsea (owned) at home to Arsenal (owned, established).
+        {"event": 1, "finished": False, "team_h": 2, "team_a": 1, "team_h_difficulty": 3, "team_a_difficulty": 3},
+    ]
+    picks = {
+        "picks": [
+            {"element": 1, "is_captain": False, "is_vice_captain": False, "multiplier": 1},  # Arsenal
+            {"element": 11, "is_captain": False, "is_vice_captain": False, "multiplier": 1},  # Chelsea
+        ],
+        "entry_history": {"bank": 0, "value": 1000, "event_transfers": 0, "event_transfers_cost": 0},
+    }
+    # current_event must match the pre-season bootstrap's only event (id=1)
+    # -- make_mock_client's default entry has current_event=2, which would
+    # filter these event=1 fixtures out of the target window entirely.
+    entry = {"name": "Test Team", "current_event": 1}
+    client = make_mock_client(bootstrap, entry=entry, picks=picks, fixtures=fixtures)
+
+    result = tools.get_fixtures(12345, num_gameweeks=1, client=client)
+
+    assert result["promoted_clubs"] == ["Hull City"]
+    assert result["fixtures_by_club"]["Arsenal"][0]["low_confidence"] is True
+    assert result["fixtures_by_club"]["Chelsea"][0]["low_confidence"] is False
+    assert "note" in result
+    assert "low_confidence" in result["note"]
+
+
+def test_get_fixtures_no_note_or_flags_when_no_promoted_clubs(bootstrap_static):
+    # Shared conftest fixture is mid-season (event 1 finished) -- promoted-
+    # club detection is inactive there by design.
+    fixtures = [
+        {"event": 2, "finished": False, "team_h": 1, "team_a": 2, "team_h_difficulty": 3, "team_a_difficulty": 4},
+    ]
+    client = make_mock_client(bootstrap_static, fixtures=fixtures)
+
+    result = tools.get_fixtures(12345, num_gameweeks=1, client=client)
+
+    assert result["promoted_clubs"] == []
+    assert result["fixtures_by_club"]["Arsenal"][0]["low_confidence"] is False
+    assert "note" not in result

@@ -14,9 +14,9 @@ def client(tmp_path):
 def bootstrap_static():
     return {
         "events": [
-            {"id": 1, "is_current": False, "is_next": False},
-            {"id": 2, "is_current": True, "is_next": False},
-            {"id": 3, "is_current": False, "is_next": True},
+            {"id": 1, "is_current": False, "is_next": False, "finished": True},
+            {"id": 2, "is_current": True, "is_next": False, "finished": False},
+            {"id": 3, "is_current": False, "is_next": True, "finished": False},
         ],
         "teams": [
             {"id": 1, "name": "Arsenal"},
