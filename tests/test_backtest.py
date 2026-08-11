@@ -17,12 +17,15 @@ def element(id_, name, element_type, now_cost):
     return {"id": id_, "web_name": name, "team": 1, "element_type": element_type, "now_cost": now_cost}
 
 
-def history_entry(season_name, total_points, minutes=2000, expected_goal_involvements="5.00"):
+def history_entry(
+    season_name, total_points, minutes=2000, expected_goal_involvements="5.00", clean_sheets=0
+):
     return {
         "season_name": season_name,
         "total_points": total_points,
         "minutes": minutes,
         "expected_goal_involvements": expected_goal_involvements,
+        "clean_sheets": clean_sheets,
     }
 
 
@@ -140,7 +143,9 @@ def test_get_backtest_pairs_uses_last_two_seasons():
         1: [
             history_entry("2022/23", 50),
             history_entry("2023/24", 80),
-            history_entry("2024/25", 120, minutes=2500, expected_goal_involvements="12.34"),
+            history_entry(
+                "2024/25", 120, minutes=2500, expected_goal_involvements="12.34", clean_sheets=9
+            ),
             history_entry("2025/26", 140),
         ]
     }
@@ -158,6 +163,7 @@ def test_get_backtest_pairs_uses_last_two_seasons():
     assert result[0]["position"] == "MID"
     assert result[0]["prior_minutes"] == 2500
     assert result[0]["prior_xgi"] == 12.34
+    assert result[0]["prior_clean_sheets"] == 9
 
 
 def test_get_backtest_pairs_casts_xgi_string_to_float():

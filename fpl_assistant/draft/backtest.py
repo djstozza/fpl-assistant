@@ -31,6 +31,13 @@ from fpl_assistant.cache import DEFAULT_CACHE_DIR, FileCache
 HISTORY_CACHE_TTL_SECONDS = 60 * 60 * 24 * 30  # 30 days -- history_past is immutable
 DEFAULT_SAMPLE_SIZE_PER_POSITION = 40
 DEFAULT_TOP_N = 20
+# prior_saves was tested and dropped (r=0.57 for GKP, weaker than both
+# prior_points at 0.68 and prior_clean_sheets at 0.71) -- not included as
+# a default candidate. prior_clean_sheets is relevant mainly for GKP/DEF
+# (where clean sheets are worth real points) and close to uninformative
+# for MID/FWD -- included anyway since the per-position breakdown makes
+# that visible rather than hiding it.
+DEFAULT_PREDICTOR_KEYS = ("prior_points", "prior_xgi", "prior_clean_sheets")
 
 
 def _cached_element_summary(client: FPLClient, cache: FileCache, player_id: int) -> dict:
@@ -95,6 +102,7 @@ def get_backtest_pairs(
                 # string from the API ("12.34"), like the other expected_*
                 # fields -- cast once here so every consumer gets a float.
                 "prior_xgi": float(prior["expected_goal_involvements"]),
+                "prior_clean_sheets": prior["clean_sheets"],
                 "actual_season": actual["season_name"],
                 "actual_points": actual["total_points"],
             }
