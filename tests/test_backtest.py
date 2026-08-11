@@ -18,7 +18,15 @@ def element(id_, name, element_type, now_cost):
 
 
 def history_entry(
-    season_name, total_points, minutes=2000, expected_goal_involvements="5.00", clean_sheets=0
+    season_name,
+    total_points,
+    minutes=2000,
+    expected_goal_involvements="5.00",
+    clean_sheets=0,
+    tackles=0,
+    recoveries=0,
+    clearances_blocks_interceptions=0,
+    defensive_contribution=0,
 ):
     return {
         "season_name": season_name,
@@ -26,6 +34,10 @@ def history_entry(
         "minutes": minutes,
         "expected_goal_involvements": expected_goal_involvements,
         "clean_sheets": clean_sheets,
+        "tackles": tackles,
+        "recoveries": recoveries,
+        "clearances_blocks_interceptions": clearances_blocks_interceptions,
+        "defensive_contribution": defensive_contribution,
     }
 
 
@@ -65,7 +77,7 @@ def test_correlation_fewer_than_two_pairs_returns_zero():
 # -- score_backtest -------------------------------------------------------
 
 
-def pair(player_id, prior, actual, position="MID", prior_xgi=0.0):
+def pair(player_id, prior, actual, position="MID", prior_xgi=0.0, prior_clean_sheets=0):
     return {
         "player_id": player_id,
         "name": f"P{player_id}",
@@ -75,6 +87,11 @@ def pair(player_id, prior, actual, position="MID", prior_xgi=0.0):
         "prior_points": prior,
         "prior_minutes": 2000,
         "prior_xgi": prior_xgi,
+        "prior_clean_sheets": prior_clean_sheets,
+        "prior_tackles": 0,
+        "prior_recoveries": 0,
+        "prior_cbi": 0,
+        "prior_defensive_contribution": 0,
         "actual_season": "2025/26",
         "actual_points": actual,
     }

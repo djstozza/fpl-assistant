@@ -15,18 +15,29 @@ it (e.g. via per-player element-summary history_past calls) -- every
 player is treated as high-variance/no-signal in that case. Revisit if the
 draft engine needs to support in-season/mid-season drafts.
 
-For GKP and DEF specifically, projected_points is derived from prior
-clean_sheets rather than raw prior_points -- validated via
+For GKP specifically, projected_points is derived from prior clean_sheets
+rather than raw prior_points -- validated via
 fpl_assistant/draft/backtest.py against real historical season pairs,
 not assumed: prior clean_sheets predicted actual next-season points
-better than prior raw points for both positions (GKP r=0.71 vs 0.68,
-DEF r=0.221 vs 0.148), and clean-sheet reliability makes football sense
-as a stickier signal than total points -- a defense's clean-sheet rate
-is tied to team quality, which persists year to year more than an
-individual defender's bonus-point luck or occasional goal involvement.
-MID/FWD keep raw prior_points: the same backtest found no candidate
-signal (clean_sheets, expected_goal_involvements) that beat it for
-those positions.
+better than prior raw points at a small sample (r=0.71 vs 0.68) and it
+held up re-checked at a larger one (n=41, r=0.76 vs 0.73). Clean-sheet
+reliability also makes football sense as a stickier signal than total
+points for a keeper -- a defense's clean-sheet rate is tied to team
+quality, which persists year to year more than an individual keeper's
+bonus-point/save-count luck.
+
+DEF was swapped to the same clean_sheets projection at first (an early,
+small-sample backtest run showed r=0.221 vs 0.148 favoring clean_sheets)
+but reverted back to raw prior_points after re-running the backtest at a
+larger sample (n=76): the edge didn't hold -- r=0.45 (clean_sheets) vs
+r=0.46 (points), statistically a tie, not a real win. Concretely, this
+was pushing defenders with a strong clean-sheet count but modest bonus
+points/goal involvement (e.g. Saliba: 15 clean sheets but only 137 raw
+points) above their own actual last-season output on a signal that
+turned out not to be reliably better than just using that output
+directly. MID/FWD keep raw prior_points too: the same backtest found no
+candidate signal (clean_sheets, expected_goal_involvements,
+defensive_contribution) that beat it for those positions.
 
 The clean_sheets-derived value is clamped to the range of established
 players' own raw points at that position, not left as an unbounded
@@ -71,8 +82,9 @@ from fpl_assistant.api.client import FPLClient
 from fpl_assistant.api.tools import POSITIONS
 
 # Positions where prior clean_sheets is a validated better predictor of
-# next-season points than raw prior_points -- see module docstring.
-CLEAN_SHEET_PROJECTION_POSITIONS = {"GKP", "DEF"}
+# next-season points than raw prior_points -- see module docstring. DEF
+# was here too until a larger backtest sample showed the edge didn't hold.
+CLEAN_SHEET_PROJECTION_POSITIONS = {"GKP"}
 
 
 def _season_has_started(bootstrap: dict) -> bool:

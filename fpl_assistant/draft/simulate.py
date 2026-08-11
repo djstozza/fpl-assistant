@@ -55,20 +55,22 @@ DEFAULT_TEMPERATURE = 15.0
 # it either let keepers leak into round 1, or (once strong enough to stop
 # that) shoved 90%+ of all keeper picks into rounds 13-15 with no middle
 # ground in between, a sharp cliff rather than the smooth tradeoff this
-# constant used to sit on. -38 found the same way as before (Monte Carlo
-# against live data, not picked to "feel right"), against the *correct*
-# constraint this time: the sourced guidance says round 3 is the earliest
-# sensible pick, not round 1 -- an earlier pass only checked for 0%
-# round-1 leakage and missed that it was still leaking into round 2.
-# -38 is the minimal penalty where rounds 1-2 both hit exactly 0/2000
-# across 100 full-league trials and round 3 becomes the true earliest
-# pick (165/2000), with ~50% landing rounds 13-15 -- worse than the
-# pre-clean-sheets calibration's 24%, but that's a real, accepted side
-# effect of the valuation change reshaping the pool, not a tuning
-# shortfall; matching the sourced round-3 floor is the hard constraint,
-# and this meets it with the least penalty needed to do so (a smaller
-# penalty leaks into round 2, checked directly, not assumed).
-DEFAULT_POSITION_VOR_PENALTY = {"GKP": -38.0, "DEF": 0.0, "MID": 0.0, "FWD": 0.0}
+# constant used to sit on. Found by Monte Carlo against live data (not
+# picked to "feel right"), against the constraint that matters: the
+# sourced guidance says round 3 is the earliest sensible pick, not round
+# 1 -- so rounds 1 AND 2 both need to hit exactly 0/2000 across 100
+# full-league trials, not just round 1.
+#
+# Re-calibrated again (was -38) after valuation.py reverted DEF from
+# clean_sheets-derived projections back to raw points (a larger backtest
+# sample showed that swap's edge over raw points didn't hold -- see
+# valuation.py's module docstring): that lowered DEF's VOR baseline
+# enough that -38 started leaking into round 2 again (14/2000). -40 is
+# the new minimal penalty where rounds 1-2 both hit 0/2000 and round 3
+# becomes the true earliest pick (183/2000) -- checked directly the same
+# way as before, not assumed to still hold after an upstream valuation
+# change.
+DEFAULT_POSITION_VOR_PENALTY = {"GKP": -40.0, "DEF": 0.0, "MID": 0.0, "FWD": 0.0}
 
 
 def _weighted_pick(

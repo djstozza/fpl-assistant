@@ -33,11 +33,37 @@ DEFAULT_SAMPLE_SIZE_PER_POSITION = 40
 DEFAULT_TOP_N = 20
 # prior_saves was tested and dropped (r=0.57 for GKP, weaker than both
 # prior_points at 0.68 and prior_clean_sheets at 0.71) -- not included as
-# a default candidate. prior_clean_sheets is relevant mainly for GKP/DEF
-# (where clean sheets are worth real points) and close to uninformative
-# for MID/FWD -- included anyway since the per-position breakdown makes
-# that visible rather than hiding it.
-DEFAULT_PREDICTOR_KEYS = ("prior_points", "prior_xgi", "prior_clean_sheets")
+# a default candidate.
+#
+# prior_tackles, prior_recoveries, and prior_cbi are kept as candidates
+# for visibility but will always score r=0.00 (zero variance): verified
+# live that element-summary's history_past has these hardcoded to 0 for
+# every player and every season -- they're only populated as live
+# per-gameweek stats for the 2026/27 defensive-contribution scoring rule,
+# never backfilled into historical season summaries. Not a real null
+# result, just missing data; don't re-test these until FPL backfills
+# history_past (if ever).
+#
+# prior_defensive_contribution IS populated historically and was tested
+# properly: at n=75 MID pairs it has the best raw correlation of any MID
+# candidate (r=0.52 vs r=0.37 prior_points, r=0.42 prior_clean_sheets),
+# but a *worse* top-10 overlap (3/10 vs 4/10 for both) -- the metric that
+# actually reflects draft-ranking quality (see score_backtest's
+# docstring). Correlation improving while top_n_overlap gets worse is
+# exactly the failure mode top_n_overlap exists to catch: not integrated
+# into valuation.py on that basis. For DEF/FWD it's not competitive with
+# what's already used either. Kept as a candidate here (not dropped)
+# since it's real data and a re-check after a full season of the new
+# scoring rule feeding into history_past could plausibly change this.
+DEFAULT_PREDICTOR_KEYS = (
+    "prior_points",
+    "prior_xgi",
+    "prior_clean_sheets",
+    "prior_tackles",
+    "prior_recoveries",
+    "prior_cbi",
+    "prior_defensive_contribution",
+)
 
 
 def _cached_element_summary(client: FPLClient, cache: FileCache, player_id: int) -> dict:
@@ -103,6 +129,10 @@ def get_backtest_pairs(
                 # fields -- cast once here so every consumer gets a float.
                 "prior_xgi": float(prior["expected_goal_involvements"]),
                 "prior_clean_sheets": prior["clean_sheets"],
+                "prior_tackles": prior["tackles"],
+                "prior_recoveries": prior["recoveries"],
+                "prior_cbi": prior["clearances_blocks_interceptions"],
+                "prior_defensive_contribution": prior["defensive_contribution"],
                 "actual_season": actual["season_name"],
                 "actual_points": actual["total_points"],
             }
@@ -179,7 +209,7 @@ def score_backtest(pairs: list[dict], top_n: int = DEFAULT_TOP_N, predictor_key:
 
 
 def compare_predictors(
-    pairs: list[dict], predictor_keys: tuple[str, ...] = ("prior_points", "prior_xgi"), top_n: int = 10
+    pairs: list[dict], predictor_keys: tuple[str, ...] = DEFAULT_PREDICTOR_KEYS, top_n: int = 10
 ) -> dict:
     """Score multiple candidate predictors against the same actual_points
     outcome, per position -- a fair, like-for-like comparison (same
@@ -203,7 +233,7 @@ def compare_predictors(
 
 
 def print_predictor_comparison(
-    pairs: list[dict], predictor_keys: tuple[str, ...] = ("prior_points", "prior_xgi"), top_n: int = 10
+    pairs: list[dict], predictor_keys: tuple[str, ...] = DEFAULT_PREDICTOR_KEYS, top_n: int = 10
 ) -> None:
     results = compare_predictors(pairs, predictor_keys=predictor_keys, top_n=top_n)
     if not results:
@@ -256,7 +286,7 @@ def main():
     pairs = get_backtest_pairs()
     print_report(pairs)
     print()
-    print("Candidate predictor comparison (prior_points vs prior_xgi):")
+    print(f"Candidate predictor comparison ({', '.join(DEFAULT_PREDICTOR_KEYS)}):")
     print_predictor_comparison(pairs)
 
 

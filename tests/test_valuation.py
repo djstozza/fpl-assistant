@@ -278,31 +278,18 @@ def test_clean_sheets_projection_also_clamped_at_the_lower_bound():
     assert by_name["NoCleanSheets"]["projected_points"] >= 50.0
 
 
-def test_def_also_uses_clean_sheets_substitution():
+def test_def_mid_and_fwd_are_not_affected_by_clean_sheets_substitution():
+    # DEF was on the clean_sheets substitution too until a larger backtest
+    # sample showed the edge over raw points didn't hold (r=0.45 vs 0.46,
+    # a tie) -- reverted, so DEF now behaves like MID/FWD: raw points must
+    # stay exactly as-is (see module docstring).
     client = make_client(
         PRE_SEASON_EVENTS,
         [
             element(1, "HighCsLowPoints", 1, 2, 50, 80, clean_sheets=20),
             element(2, "LowCsHighPoints", 1, 2, 50, 120, clean_sheets=15),
-            element(3, "LowCsLowPoints", 1, 2, 50, 60, clean_sheets=5),
-        ],
-    )
-
-    result = get_player_valuations(client=client)
-    by_name = {v["name"]: v for v in result}
-
-    assert by_name["HighCsLowPoints"]["projected_points"] > by_name["LowCsHighPoints"]["projected_points"]
-
-
-def test_mid_and_fwd_are_not_affected_by_clean_sheets_substitution():
-    # Same shape of data as the GKP/DEF test above, but for MID -- raw
-    # points must stay exactly as-is (no candidate signal beat raw points
-    # for MID/FWD in the backtest, see module docstring).
-    client = make_client(
-        PRE_SEASON_EVENTS,
-        [
-            element(1, "HighCsLowPoints", 1, 3, 50, 80, clean_sheets=20),
-            element(2, "LowCsHighPoints", 1, 3, 50, 120, clean_sheets=15),
+            element(3, "HighCsLowPointsMid", 1, 3, 50, 80, clean_sheets=20),
+            element(4, "LowCsHighPointsMid", 1, 3, 50, 120, clean_sheets=15),
         ],
     )
 
@@ -311,6 +298,8 @@ def test_mid_and_fwd_are_not_affected_by_clean_sheets_substitution():
 
     assert by_name["HighCsLowPoints"]["projected_points"] == 80
     assert by_name["LowCsHighPoints"]["projected_points"] == 120
+    assert by_name["HighCsLowPointsMid"]["projected_points"] == 80
+    assert by_name["LowCsHighPointsMid"]["projected_points"] == 120
 
 
 def test_gkp_debutant_price_fallback_uses_clean_sheets_derived_signal():
