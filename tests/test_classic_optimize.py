@@ -8,6 +8,7 @@ from fpl_assistant.classic.optimize import (
     STARTING_XI_MAX,
     STARTING_XI_MIN,
     STARTING_XI_SIZE,
+    evaluate_squad,
     get_classic_squad_recommendation,
 )
 
@@ -344,3 +345,115 @@ def test_must_include_raises_when_too_many_players_from_one_club():
         )
 
 
+# -- evaluate_squad -------------------------------------------------------
+
+
+def _fixed_15_man_squad():
+    # MID (30/starter) > DEF (24/23/22/21/1, top-4 average 22.5) > FWD
+    # (15/10/5) -- deliberately separated so the optimal starting split
+    # (all 5 MID, top 4 DEF, top 1 FWD) is unambiguous, not a tie.
+    elements = [
+        element(1, "G_good", 1, "GKP", 5.0, 100),
+        element(2, "G_bad", 2, "GKP", 5.0, 10),
+        element(3, "D1", 3, "DEF", 5.0, 24),
+        element(4, "D2", 4, "DEF", 5.0, 23),
+        element(5, "D3", 5, "DEF", 5.0, 22),
+        element(6, "D4", 6, "DEF", 5.0, 21),
+        element(7, "D5", 7, "DEF", 5.0, 1),
+        element(8, "M1", 8, "MID", 5.0, 30),
+        element(9, "M2", 9, "MID", 5.0, 30),
+        element(10, "M3", 10, "MID", 5.0, 30),
+        element(11, "M4", 11, "MID", 5.0, 30),
+        element(12, "M5", 12, "MID", 5.0, 30),
+        element(13, "F1", 13, "FWD", 5.0, 15),
+        element(14, "F2", 14, "FWD", 5.0, 10),
+        element(15, "F3", 15, "FWD", 5.0, 5),
+    ]
+    return elements, list(range(1, 16))
+
+
+def test_evaluate_squad_picks_the_best_legal_starting_split():
+    elements, player_ids = _fixed_15_man_squad()
+    client = make_client(elements)
+
+    result = evaluate_squad(player_ids, client=client)
+
+    starters = {p["name"] for p in result["squad"] if p["is_starting"]}
+    assert starters == {"G_good", "D1", "D2", "D3", "D4", "M1", "M2", "M3", "M4", "M5", "F1"}
+    # GKP=100, top-4 DEF=24+23+22+21=90, all 5 MID=150, top-1 FWD=15
+    assert result["starting_xi_projected_points"] == pytest.approx(100 + 90 + 150 + 15)
+
+
+def test_evaluate_squad_total_cost_sums_all_15_regardless_of_starting():
+    elements, player_ids = _fixed_15_man_squad()
+    client = make_client(elements)
+
+    result = evaluate_squad(player_ids, client=client)
+
+    assert result["total_cost"] == pytest.approx(15 * 5.0)
+
+
+def test_evaluate_squad_raises_on_wrong_squad_size():
+    elements, player_ids = _fixed_15_man_squad()
+    client = make_client(elements)
+
+    with pytest.raises(ValueError, match="exactly 15 players"):
+        evaluate_squad(player_ids[:14], client=client)
+
+
+def test_evaluate_squad_raises_on_duplicate_player_ids():
+    elements, player_ids = _fixed_15_man_squad()
+    client = make_client(elements)
+    duplicated = player_ids[:14] + [player_ids[0]]
+
+    with pytest.raises(ValueError, match="duplicate"):
+        evaluate_squad(duplicated, client=client)
+
+
+def test_evaluate_squad_raises_on_unknown_player_id():
+    elements, player_ids = _fixed_15_man_squad()
+    client = make_client(elements)
+    bad_ids = player_ids[:14] + [999999]
+
+    with pytest.raises(ValueError, match="Unknown player_id"):
+        evaluate_squad(bad_ids, client=client)
+
+
+def test_evaluate_squad_raises_on_wrong_position_counts():
+    # 3 GKP / 4 DEF instead of the required 2 GKP / 5 DEF.
+    elements = [
+        element(1, "G1", 1, "GKP", 5.0, 100),
+        element(2, "G2", 2, "GKP", 5.0, 90),
+        element(3, "G3", 3, "GKP", 5.0, 80),
+        element(4, "D1", 4, "DEF", 5.0, 20),
+        element(5, "D2", 5, "DEF", 5.0, 20),
+        element(6, "D3", 6, "DEF", 5.0, 20),
+        element(7, "D4", 7, "DEF", 5.0, 20),
+    ]
+    outfield_rest = []
+    next_id = 8
+    next_team = 8
+    for position, count in [("MID", 5), ("FWD", 3)]:
+        for _ in range(count):
+            outfield_rest.append(element(next_id, f"{position}{next_id}", next_team, position, 5.0, 20))
+            next_id += 1
+            next_team += 1
+    client = make_client(elements + outfield_rest)
+
+    with pytest.raises(ValueError, match="needs exactly"):
+        evaluate_squad(list(range(1, 16)), client=client)
+
+
+def test_evaluate_squad_flags_clubs_over_default_max_per_club():
+    elements, player_ids = _fixed_15_man_squad()
+    # Move 4 of the MID players onto the same club -- exceeds the default
+    # max_per_club=3, which a real FPL squad could never have, but a
+    # hypothetical "what if" squad passed in by a user might.
+    for e in elements:
+        if e["web_name"] in {"M1", "M2", "M3", "M4"}:
+            e["team"] = 8
+    client = make_client(elements)
+
+    result = evaluate_squad(player_ids, client=client)
+
+    assert result["clubs_over_default_max_per_club"] == {"Club8": 4}

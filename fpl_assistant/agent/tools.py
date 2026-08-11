@@ -292,6 +292,33 @@ TOOL_SCHEMAS = [
         },
         "strict": True,
     },
+    {
+        "name": "evaluate_squad",
+        "description": (
+            "Evaluate a specific 15-man Classic FPL squad the user already has or "
+            "is considering -- e.g. they paste/describe their real team and ask "
+            "'is this good?' or 'what's my best lineup?'. Unlike "
+            "get_classic_squad_recommendation, this doesn't choose which players "
+            "to use; it takes exactly the 15 given player_ids and works out the "
+            "highest-scoring legal starting XI from just those players, plus "
+            "total squad cost. Requires exactly 2 GKP/5 DEF/5 MID/3 FWD among the "
+            "15 IDs -- use search_players first for any player you only have a "
+            "name for."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "player_ids": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Exactly 15 player IDs: 2 GKP, 5 DEF, 5 MID, 3 FWD",
+                },
+            },
+            "required": ["player_ids"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
 ]
 
 
@@ -398,6 +425,14 @@ def execute_tool(
                 budget=budget, max_per_club=max_per_club, must_include=must_include, client=client
             )
             return result
+
+        if name == "evaluate_squad":
+            player_ids = tool_input["player_ids"]
+            if not isinstance(player_ids, list) or not all(
+                isinstance(x, int) and not isinstance(x, bool) for x in player_ids
+            ):
+                raise ToolValidationError("player_ids must be a list of integers")
+            return classic_optimize.evaluate_squad(player_ids, client=client)
 
         raise ToolValidationError(f"Unknown tool: {name}")
 

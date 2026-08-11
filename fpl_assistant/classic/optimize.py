@@ -36,7 +36,7 @@ starting XI formation validity" consideration from ARCHITECTURE.md section
 import pulp
 
 from fpl_assistant.api.client import FPLClient
-from fpl_assistant.draft.constraints import DEFAULT_MAX_PER_CLUB, SQUAD_SLOTS
+from fpl_assistant.draft.constraints import DEFAULT_MAX_PER_CLUB, SQUAD_SIZE, SQUAD_SLOTS
 from fpl_assistant.draft.valuation import get_player_valuations
 
 DEFAULT_BUDGET = 100.0
@@ -180,4 +180,90 @@ def get_classic_squad_recommendation(
         "starting_xi_projected_points": sum(p["projected_points"] for p in starting_xi),
         "budget": budget,
         "max_per_club": max_per_club,
+    }
+
+
+def evaluate_squad(player_ids: list[int], client: FPLClient | None = None) -> dict:
+    """Evaluate a specific 15-man squad (e.g. one the user already has, or
+    is considering, rather than one this tool built) -- computes the
+    highest-scoring legal starting XI from exactly these 15 players, and
+    reports total cost. Complements get_classic_squad_recommendation: that
+    tool decides which 15 players to use, this one takes them as given.
+
+    Solved by direct enumeration, not another MILP: with the squad fixed,
+    points don't interact across positions, so for any valid (def_count,
+    mid_count, fwd_count) split (GKP is always exactly 1 starter -- see
+    STARTING_XI_MIN/MAX) the best starters at each position are just the
+    top-N there by projected_points. Enumerating the handful of valid
+    splits and taking the best is exact, not an approximation, and avoids
+    spinning up PuLP for a problem this small.
+
+    Raises ValueError if player_ids isn't exactly a 2 GKP/5 DEF/5 MID/3
+    FWD squad (the fixed shape the formation logic assumes), or contains
+    a duplicate or unknown player_id.
+    """
+    client = client or FPLClient()
+    valuations = get_player_valuations(client=client)
+    valuations_by_id = {v["player_id"]: v for v in valuations}
+
+    if len(player_ids) != len(set(player_ids)):
+        raise ValueError("player_ids contains duplicate player IDs")
+    if len(player_ids) != SQUAD_SIZE:
+        raise ValueError(f"player_ids must have exactly {SQUAD_SIZE} players, got {len(player_ids)}")
+
+    squad = []
+    for player_id in player_ids:
+        if player_id not in valuations_by_id:
+            raise ValueError(f"Unknown player_id: {player_id}")
+        squad.append(dict(valuations_by_id[player_id]))
+
+    counts = {"GKP": 0, "DEF": 0, "MID": 0, "FWD": 0}
+    for p in squad:
+        counts[p["position"]] += 1
+    for position, slots in SQUAD_SLOTS.items():
+        if counts[position] != slots:
+            raise ValueError(
+                f"player_ids has {counts[position]} {position} players, needs exactly {slots}"
+            )
+
+    by_position: dict[str, list[dict]] = {"GKP": [], "DEF": [], "MID": [], "FWD": []}
+    for p in squad:
+        by_position[p["position"]].append(p)
+    for players in by_position.values():
+        players.sort(key=lambda p: p["projected_points"], reverse=True)
+
+    best_starting_ids: set[int] = set()
+    best_points = -1.0
+    for def_count in range(STARTING_XI_MIN["DEF"], STARTING_XI_MAX["DEF"] + 1):
+        for mid_count in range(STARTING_XI_MIN["MID"], STARTING_XI_MAX["MID"] + 1):
+            fwd_count = STARTING_XI_SIZE - 1 - def_count - mid_count  # GKP always contributes 1
+            if not (STARTING_XI_MIN["FWD"] <= fwd_count <= STARTING_XI_MAX["FWD"]):
+                continue
+            starters = (
+                by_position["GKP"][:1]
+                + by_position["DEF"][:def_count]
+                + by_position["MID"][:mid_count]
+                + by_position["FWD"][:fwd_count]
+            )
+            points = sum(p["projected_points"] for p in starters)
+            if points > best_points:
+                best_points = points
+                best_starting_ids = {p["player_id"] for p in starters}
+
+    for p in squad:
+        p["is_starting"] = p["player_id"] in best_starting_ids
+    squad.sort(key=lambda p: (POSITION_ORDER[p["position"]], not p["is_starting"], -p["projected_points"]))
+
+    club_counts: dict[str, int] = {}
+    for p in squad:
+        club_counts[p["team"]] = club_counts.get(p["team"], 0) + 1
+    clubs_over_default_max_per_club = {
+        club: count for club, count in club_counts.items() if count > DEFAULT_MAX_PER_CLUB
+    }
+
+    return {
+        "squad": squad,
+        "total_cost": sum(p["price"] for p in squad),
+        "starting_xi_projected_points": best_points,
+        "clubs_over_default_max_per_club": clubs_over_default_max_per_club,
     }

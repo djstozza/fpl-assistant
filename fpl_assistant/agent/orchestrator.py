@@ -41,9 +41,13 @@ building (budget-constrained, not a draft), use \
 get_classic_squad_recommendation instead -- it optimizes a 15-man squad's \
 starting XI within a budget (default £100.0m) and per-club cap, unrelated \
 to the draft tool's turn-order/scarcity logic; pass must_include if the \
-user wants a specific player regardless of whether they're optimal. Use \
-search_players to resolve a player's name to the ID these tools need -- \
-never guess an ID from memory.
+user wants a specific player regardless of whether they're optimal. If \
+the user already has a squad in mind (their real team, a screenshot, a \
+list of names) and asks whether it's good or what their best lineup is, \
+use evaluate_squad instead -- it takes exactly those 15 players as given \
+and works out the best starting XI from just them, rather than building a \
+squad from scratch. Use search_players to resolve a player's name to the \
+ID these tools need -- never guess an ID from memory.
 
 Ground every factual claim in a tool call -- don't guess at prices, form, \
 fixtures, or strategy conventions from memory. If a question needs a team ID, \

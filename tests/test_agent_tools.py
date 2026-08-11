@@ -460,3 +460,56 @@ def test_execute_tool_search_players_rejects_limit_out_of_range():
     assert "limit" in result["error"]
 
 
+def test_execute_tool_evaluate_squad_success(monkeypatch):
+    captured = {}
+
+    def fake_evaluate(player_ids, client):
+        captured["player_ids"] = player_ids
+        return {"squad": [], "total_cost": 100.0, "starting_xi_projected_points": 2000.0}
+
+    monkeypatch.setattr(classic_optimize, "evaluate_squad", fake_evaluate)
+
+    result = execute_tool(
+        "evaluate_squad", {"player_ids": list(range(1, 16))}, MagicMock()
+    )
+
+    assert "error" not in result
+    assert captured["player_ids"] == list(range(1, 16))
+
+
+def test_execute_tool_evaluate_squad_rejects_non_list_player_ids():
+    result = execute_tool("evaluate_squad", {"player_ids": "not-a-list"}, MagicMock())
+    assert "error" in result
+    assert "player_ids" in result["error"]
+
+
+def test_execute_tool_evaluate_squad_rejects_non_integer_player_ids():
+    result = execute_tool(
+        "evaluate_squad", {"player_ids": [1, 2, "three"]}, MagicMock()
+    )
+    assert "error" in result
+    assert "player_ids" in result["error"]
+
+
+def test_execute_tool_evaluate_squad_rejects_bool_in_player_ids():
+    result = execute_tool("evaluate_squad", {"player_ids": [1, True]}, MagicMock())
+    assert "error" in result
+    assert "player_ids" in result["error"]
+
+
+def test_execute_tool_evaluate_squad_missing_required_field():
+    result = execute_tool("evaluate_squad", {}, MagicMock())
+    assert "error" in result
+    assert "Missing required field" in result["error"]
+
+
+def test_execute_tool_evaluate_squad_wraps_domain_value_error(monkeypatch):
+    def fake_evaluate(*args, **kwargs):
+        raise ValueError("player_ids must have exactly 15 players, got 14")
+
+    monkeypatch.setattr(classic_optimize, "evaluate_squad", fake_evaluate)
+
+    result = execute_tool("evaluate_squad", {"player_ids": list(range(1, 15))}, MagicMock())
+
+    assert "error" in result
+    assert "must have exactly 15 players" in result["error"]
