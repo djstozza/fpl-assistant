@@ -22,11 +22,15 @@ This was written as a pre-build spec; the sections below are kept as the origina
 - Backtesting module (`fpl_assistant/draft/backtest.py`), caching, promoted-club flagging, set-piece/availability data, departed-player filtering -- all "v1 additional considerations" below
 - RAG corpus: scoring rules, gameweek strategy, chip strategy, blanks/doubles -- all four files exist and are ingested (the "v2, not currently addressed" note on chip strategy further down is stale)
 - Blank/double gameweek detection in `get_fixtures` (`blank_gameweeks`/`double_gameweeks` per club, precomputed) -- distinct from the RAG content above, which covers the strategy question; this is the data-tool side. Verified against the live fixture list (380 upcoming fixtures scanned independently, zero doubles/blanks currently scheduled -- expected this early in the season, since they only appear once cup rounds create postponements later on); correctness of the detection logic itself is covered by unit tests with synthetic double/blank scenarios.
+- `price_value_note` flag on `get_player_valuations`/VOR output -- surfaces established players whose last season was injury/absence-disrupted rather than a real decline (price/points regression residual + minutes threshold), so the draft engine doesn't silently underrate them. Calibrated against real 2025/26 cases (Isak, Saka).
+- `draft_rank` blend in `get_draft_recommendation` -- targets are now ranked by a 50/50 percentile blend of our own VOR and FPL's own staff-curated `draft_rank`, not VOR alone. Verified live: our points-only VOR had Saka/Isak/Palmer at VOR ranks 23/106/62 (MID+FWD); the blend moves them to 9/53/25.
+- `get_draft_state` now sources drafted_players/my_roster/draft_status from `draft/{id}/choices`, not `league/{id}/element-status` -- the latter was found live to never update during an actual draft (stayed "pre"/all-undrafted for a full 120-pick draft). Re-verified live against the completed draft and a still-untouched league.
 
 **Not done** (still genuinely open, not stale claims):
 - UI beyond the CLI
 - Live transfer/captain execution (needs FPL login)
 - Multi-provider support
+- Trade evaluator -- floated mid-draft as a good next feature, not started yet
 
 ## System overview
 
