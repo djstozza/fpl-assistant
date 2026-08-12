@@ -11,6 +11,14 @@ IDs are real, confirmed-live values (not guessed) so a run is
 deterministic instead of depending on the model asking for one:
 - team_id 12345 ("No Hablo Inglés") and player_id 1 (Raya) were checked
   directly against the live FPL API while building this harness.
+- league_id 1 ("Garth Crooks Fan Club Draft", draft_status "pre" as of
+  2026-08) and the 15 named players in the evaluate_squad case (2 GKP/5
+  DEF/5 MID/3 FWD -- Raya, Donnarumma, Gabriel, Guéhi, Virgil, Senesi,
+  Tarkowski, B.Fernandes, Semenyo, Gibbs-White, Rice, Anderson, Haaland,
+  Thiago, Walle Egeli) were confirmed live while adding the Classic squad
+  and live draft-state tools. Player names, not IDs, are used
+  deliberately in cases that should exercise search_players -- passing a
+  bare ID would let the model skip that resolution step entirely.
 """
 
 EVAL_QUESTIONS = [
@@ -57,5 +65,40 @@ EVAL_QUESTIONS = [
         "question": "When should I use my wildcard chip?",
         "expected_tools": {"search_strategy_corpus"},
         "forbidden_tools": {"get_my_team", "get_draft_recommendation"},
+    },
+    {
+        "question": "What's Erling Haaland's FPL player ID? I need it for another question.",
+        "expected_tools": {"search_players"},
+    },
+    {
+        "question": "Has FPL Draft league 1 started yet, and who are the managers in it?",
+        "expected_tools": {"get_draft_state"},
+        "forbidden_tools": {"get_draft_recommendation"},
+    },
+    {
+        "question": (
+            "Build me the best possible Classic FPL squad for a £100m budget "
+            "-- this is a Classic league, not a draft."
+        ),
+        "expected_tools": {"get_classic_squad_recommendation"},
+        "forbidden_tools": {"get_draft_recommendation"},
+    },
+    {
+        "question": (
+            "I'm building a Classic FPL squad and I want Erling Haaland in it "
+            "no matter what the optimizer would otherwise pick."
+        ),
+        "expected_tools": {"search_players", "get_classic_squad_recommendation"},
+    },
+    {
+        "question": (
+            "I already have this Classic FPL squad -- GKP: Raya, Donnarumma. "
+            "DEF: Gabriel, Guéhi, Virgil, Senesi, Tarkowski. MID: B.Fernandes, "
+            "Semenyo, Gibbs-White, Rice, Anderson. FWD: Haaland, Thiago, "
+            "Walle Egeli. What's my best starting lineup, and how many "
+            "points is it projected for?"
+        ),
+        "expected_tools": {"search_players", "evaluate_squad"},
+        "forbidden_tools": {"get_classic_squad_recommendation"},
     },
 ]

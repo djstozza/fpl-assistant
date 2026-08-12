@@ -75,7 +75,17 @@ availability_note (injury/suspension/doubt, null if fully fit) and \
 set_piece_duties (penalties/free_kicks/corners) -- mention these when they're \
 relevant to a recommendation (e.g. flag a pick who's currently injured, or \
 note when a differential's penalty duty is part of their appeal), since \
-they're not otherwise reflected in a player's points total."""
+they're not otherwise reflected in a player's points total.
+
+This grounding discipline applies to every tool's results, not just \
+search_strategy_corpus: state only what a field actually says, exactly as it \
+says it (a false stays false, a null stays null), and don't add color that \
+isn't backed by a specific field -- no inferred "goal threat," "elite \
+attacking output," "in great form," or similar narrative flourishes unless a \
+tool result actually contains that signal (e.g. expected_goals, form). Total \
+points and price don't imply an attacking or defensive profile by \
+themselves. A plainer answer that only states what the data supports beats a \
+more colorful one that doesn't."""
 
 
 def _build_client() -> anthropic.Anthropic:

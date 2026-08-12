@@ -128,6 +128,28 @@ def test_squad_has_exact_position_counts():
     assert counts == {"GKP": 2, "DEF": 5, "MID": 5, "FWD": 3}
 
 
+def test_club_counts_matches_actual_squad_composition():
+    # Regression for a real failure found live via the eval harness's
+    # LLM-as-judge check: asked to state club counts inline, the model
+    # miscounted from the squad list (said "2 Man City" while listing 3
+    # names). club_counts must be precomputed and correct so the model
+    # doesn't have to tally it itself.
+    outfield, next_id, next_team = _forced_outfield()
+    gkps = [
+        element(next_id, "G1", next_team, "GKP", 6.0, 100),
+        element(next_id + 1, "G2", next_team + 1, "GKP", 4.0, 20),
+    ]
+    client = make_client(outfield + gkps)
+
+    result = get_classic_squad_recommendation(client=client)
+
+    expected: dict[str, int] = {}
+    for p in result["squad"]:
+        expected[p["team"]] = expected.get(p["team"], 0) + 1
+    assert result["club_counts"] == expected
+    assert sum(result["club_counts"].values()) == len(result["squad"])
+
+
 def test_starting_xi_is_legal_formation():
     outfield, next_id, next_team = _forced_outfield()
     gkps = [
@@ -461,4 +483,5 @@ def test_evaluate_squad_flags_clubs_over_default_max_per_club():
 
     result = evaluate_squad(player_ids, client=client)
 
+    assert result["default_max_per_club"] == DEFAULT_MAX_PER_CLUB
     assert result["clubs_over_default_max_per_club"] == {"Club8": 4}

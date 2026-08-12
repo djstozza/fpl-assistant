@@ -86,6 +86,11 @@ def get_classic_squad_recommendation(
     must_include combination (e.g. budget too low, or max_per_club too
     restrictive given how few clubs have enough affordable players at some
     position).
+
+    Returns club_counts (per-club player counts in the squad) precomputed,
+    not left for the caller to tally from `squad` -- caught live by the
+    eval harness's LLM-as-judge check: asked to state club counts inline,
+    the model miscounted (said "2 Man City" while listing 3 names).
     """
     must_include = must_include or []
     client = client or FPLClient()
@@ -174,12 +179,18 @@ def get_classic_squad_recommendation(
 
     starting_xi = [p for p in squad if p["is_starting"]]
 
+    # See docstring: precomputed rather than left for the caller to tally.
+    club_counts: dict[str, int] = {}
+    for p in squad:
+        club_counts[p["team"]] = club_counts.get(p["team"], 0) + 1
+
     return {
         "squad": squad,
         "total_cost": sum(p["price"] for p in squad),
         "starting_xi_projected_points": sum(p["projected_points"] for p in starting_xi),
         "budget": budget,
         "max_per_club": max_per_club,
+        "club_counts": club_counts,
     }
 
 
@@ -201,6 +212,15 @@ def evaluate_squad(player_ids: list[int], client: FPLClient | None = None) -> di
     Raises ValueError if player_ids isn't exactly a 2 GKP/5 DEF/5 MID/3
     FWD squad (the fixed shape the formation logic assumes), or contains
     a duplicate or unknown player_id.
+
+    Returns default_max_per_club alongside clubs_over_default_max_per_club
+    (not just the violations dict) -- caught live by the eval harness's
+    LLM-as-judge check: without the actual limit in the tool result, the
+    model stated "the standard limit is 3" from its own general knowledge
+    rather than the data, which is exactly the kind of claim this project
+    doesn't want asserted without a grounded source (get_classic_squad_
+    recommendation's max_per_club is caller-configurable, so "3" isn't
+    even reliably true).
     """
     client = client or FPLClient()
     valuations = get_player_valuations(client=client)
@@ -265,5 +285,7 @@ def evaluate_squad(player_ids: list[int], client: FPLClient | None = None) -> di
         "squad": squad,
         "total_cost": sum(p["price"] for p in squad),
         "starting_xi_projected_points": best_points,
+        "default_max_per_club": DEFAULT_MAX_PER_CLUB,
+        "club_counts": club_counts,
         "clubs_over_default_max_per_club": clubs_over_default_max_per_club,
     }
