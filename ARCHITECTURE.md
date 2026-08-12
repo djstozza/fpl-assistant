@@ -28,11 +28,12 @@ This was written as a pre-build spec; the sections below are kept as the origina
 - `get_draft_state` now sources drafted_players/my_roster/draft_status from `draft/{id}/choices`, not `league/{id}/element-status` -- the latter was found live to never update during an actual draft (stayed "pre"/all-undrafted for a full 120-pick draft). Re-verified live against the completed draft and a still-untouched league.
 - `evaluate_trade` -- evaluates a proposed Draft league trade (players_out/players_in against current_roster): VOR delta, draft_rank delta, price_value_note pass-through, and whether the resulting roster stays legal. Deliberately returns facts, not a "good trade or not" verdict (no live trade data yet to calibrate a threshold) -- the agent synthesizes a recommendation from the numbers. `resolve_roster`/`validate_roster_legality` were pulled out of `recommend.py` into `constraints.py` so both tools share one legality check.
 - Fixed a real wrong assumption found while building the above: `max_per_club` defaulted to 3 everywhere (copied from Classic FPL's genuine 3-per-club rule), but the Draft game enforces no per-club cap at all -- confirmed live two ways, a real completed draft (league 29028) legally rostered 5 Arsenal players, and the Draft API's `bootstrap-static` settings has no club-limit field. `draft/constraints.py`'s `DEFAULT_MAX_PER_CLUB` is now `SQUAD_SIZE` (effectively unconstrained); `classic/optimize.py` now has its own, correctly-still-3, decoupled constant.
+- UI beyond the CLI, v1 of it -- `fpl-assistant-web` (`fpl_assistant/web/app.py`), a local web chat UI wrapping the same `Orchestrator` the CLI uses. Deliberately scoped to `127.0.0.1` only, never a shared/hosted deployment: a bring-your-own-key browser flow and a Slack bot were both considered and rejected, since both either put a real API key through a browser/server you're trusting, or default to one shared key everyone's usage bills against -- the thing this scope decision exists to avoid. Verified live: served the page, ran a real end-to-end chat round trip (a real tool call + real Claude response) over HTTP, and confirmed via `lsof` it's listening on 127.0.0.1 only, not 0.0.0.0.
 
 **Not done** (still genuinely open, not stale claims):
-- UI beyond the CLI
 - Live transfer/captain execution (needs FPL login)
 - Multi-provider support
+- A shared/hosted UI for other people to use -- explicitly out of scope for now (see the web UI note above); would need its own auth/billing design, not an extension of the local-only version
 
 ## System overview
 
@@ -187,6 +188,9 @@ Log (question, tools called, retrieved context, final answer) for every interact
 
 ## UI
 - **v1**: CLI or REPL loop — keeps focus on the orchestrator/RAG/agent logic rather than frontend work. **Built** — `fpl_assistant/cli.py` (`fpl-assistant` command).
-- **v2**: simple web chat interface (single-page React or plain HTML/JS) once the backend `/chat` endpoint exists — a day or so of work. Consider showing "tools called" per response as a lightweight observability/demo touch.
-- **Alternative to custom web UI**: build it as a Slack bot instead. Free chat interface, and it's a common real-world pattern for internal AI tools — arguably better portfolio signal than a custom frontend.
-- **v3 (optional)**: a small dashboard — chat panel plus persistent squad/fixtures/draft-board views. Only worth it once the core agent/RAG logic is solid; a polished UI on top of a weak backend undercuts the point of the project.
+- **v2**: simple web chat interface, plain HTML/JS with a FastAPI `/chat` endpoint. **Built** — `fpl_assistant/web/app.py` (`fpl-assistant-web` command). Scoped local-only (binds `127.0.0.1`, never a shared/hosted deployment) after weighing the alternative shapes below against not wanting to pay for other people's API usage:
+  - A bring-your-own-key browser flow was considered and rejected: the key still has to touch a browser and a server at some point, which is a real, avoidable risk for a tool this size, not just a billing question.
+  - A Slack bot was considered and rejected for the same underlying reason: Slack has no natural per-user-key mechanism, so a shared installation defaults to one API key everyone's usage bills against. `Socket Mode` would solve the "no public hosting" half of this, but not the billing half.
+  - Since it's local-only, the browser never sees the API key at all -- the server reads it from `.env` exactly like the CLI does, same trust model, just a nicer interface.
+- **v3 (optional, not built)**: a small dashboard — chat panel plus persistent squad/fixtures/draft-board views. Only worth it once there's a reason to want persistent views beyond chat; the mock-draft-board Artifacts built ad hoc this session already cover a lot of that need.
+- **A shared/hosted UI for other people** (league-mates, etc.) is explicitly a distinct, larger decision from any of the above -- not something the local-only version should quietly grow into. Would need its own auth/billing story (self-hosted-per-person, or a real BYOK/spend-cap design) if it's ever wanted.

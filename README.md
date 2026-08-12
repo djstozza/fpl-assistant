@@ -62,6 +62,12 @@ fpl-assistant-ingest
 fpl-assistant              # start the chat REPL
 ```
 
+Or a local web chat UI instead of the terminal (`pip install -e ".[web]"` first):
+
+```bash
+fpl-assistant-web           # http://127.0.0.1:8000 -- local only, not reachable from other machines
+```
+
 Other commands:
 
 ```bash
@@ -87,6 +93,7 @@ fpl_assistant/
   draft/        valuation, VOR, snake-draft simulation, live draft state, backtesting
   rag/          pgvector store, embeddings, ingestion, retrieval
   eval/         interaction logging, eval dataset, tool-usage + LLM-judge scoring
+  web/          local-only web chat UI (FastAPI, binds to 127.0.0.1 only)
 corpus/         strategy content ingested into the vector store
 tests/          pytest suite (mocked FPL/Draft API responses, no live calls)
 ```

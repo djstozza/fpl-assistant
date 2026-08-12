@@ -17,6 +17,7 @@ fpl-assistant = "fpl_assistant.cli:main"
 fpl-assistant-ingest = "fpl_assistant.rag.ingest:main"
 fpl-assistant-eval = "fpl_assistant.eval.runner:main"
 fpl-assistant-backtest = "fpl_assistant.draft.backtest:main"
+fpl-assistant-web = "fpl_assistant.web.app:main"
 
 [project.optional-dependencies]
 dev = [
@@ -31,6 +32,13 @@ rag-voyage = [
 ]
 rag-local = [
     "sentence-transformers>=3.0",
+]
+# Local-only web chat UI (fpl_assistant/web/app.py) -- binds to 127.0.0.1
+# only, never a shared/hosted deployment, so no bring-your-own-key or
+# auth layer is needed (see that module's docstring for why).
+web = [
+    "fastapi>=0.115",
+    "uvicorn>=0.32",
 ]
 
 [tool.pytest.ini_options]
