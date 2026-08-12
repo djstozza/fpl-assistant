@@ -78,6 +78,8 @@ number *comparable* to real projections for ranking purposes, it doesn't
 claim the same confidence in it.
 """
 
+import statistics
+
 from fpl_assistant.api.client import FPLClient
 from fpl_assistant.api.tools import POSITIONS, _availability_note, _set_piece_duties
 
@@ -99,6 +101,29 @@ CLEAN_SHEET_PROJECTION_POSITIONS = {"GKP"}
 # them from the endpoint), so `status` is the only live signal that
 # actually catches this.
 DEPARTED_STATUS = "u"
+
+# Below this many prior-season minutes, treat a season as significantly
+# disrupted (injury/long absence) rather than a normal season the player
+# simply underperformed in -- see _flag_price_value_mismatches. ~2000 of
+# a possible ~3420 (38 x 90) leaves room for a genuine most-of-a-season
+# player like Palmer (1954 min, confirmed live) while excluding a
+# played-almost-every-game case like B.Fernandes (3065 min) -- the
+# distinction that actually matters here, confirmed live: Fernandes also
+# undershoots his price-implied points by a wide margin, but that's "the
+# market overpriced an ordinary season," not "hidden value a truncated
+# season is masking."
+DISRUPTED_SEASON_MINUTES_THRESHOLD = 2000
+
+# How far below a position's own price->points fit (in standard
+# deviations of that fit's residuals) counts as a real gap worth flagging,
+# not just normal scatter -- the fit's r is 0.49-0.71 depending on
+# position (see debutant price fallback below), so plenty of players
+# land 1 sigma either side of the line by chance alone. Verified live at
+# 1.5: catches Isak (2.3σ, FWD), Palmer (2.6σ, MID), Maddison (2.7σ,
+# MID), Havertz (1.6σ, FWD) -- all real 2025/26 injury-disrupted
+# seasons for players with real reputations -- without also catching the
+# ordinary ~1σ scatter every position has.
+PRICE_VALUE_GAP_SIGMA = 1.5
 
 
 def _season_has_started(bootstrap: dict) -> bool:
@@ -134,11 +159,13 @@ def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
     Each entry: player_id, name, team, position, price, last_season_points
     (raw total_points signal, None if unavailable -- never backfilled,
     stays honest about what actually happened), last_season_clean_sheets
-    (same deal, raw signal), projected_points (the value actually used
-    for ranking -- see module docstring for how it's derived per
-    position), high_variance, availability_note (injury/suspension/doubt,
-    None if fully available -- see _availability_note), set_piece_duties
-    (see _set_piece_duties).
+    (same deal, raw signal), last_season_minutes (same deal), projected_points
+    (the value actually used for ranking -- see module docstring for how
+    it's derived per position), high_variance, availability_note (injury/
+    suspension/doubt, None if fully available -- see _availability_note),
+    set_piece_duties (see _set_piece_duties), price_value_note (see
+    DISRUPTED_SEASON_MINUTES_THRESHOLD/PRICE_VALUE_GAP_SIGMA -- None unless
+    flagged).
     """
     client = client or FPLClient()
     bootstrap = client.get_bootstrap_static()
@@ -152,6 +179,7 @@ def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
             continue
         last_season_points = element["total_points"] if pre_season else None
         last_season_clean_sheets = element["clean_sheets"] if pre_season else None
+        last_season_minutes = element["minutes"] if pre_season else None
         projected_points = last_season_points or None
         valuations.append(
             {
@@ -162,10 +190,12 @@ def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
                 "price": element["now_cost"] / 10,
                 "last_season_points": last_season_points,
                 "last_season_clean_sheets": last_season_clean_sheets,
+                "last_season_minutes": last_season_minutes,
                 "projected_points": projected_points,
                 "high_variance": projected_points is None,
                 "availability_note": _availability_note(element),
                 "set_piece_duties": _set_piece_duties(element),
+                "price_value_note": None,
             }
         )
 
@@ -205,6 +235,41 @@ def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
         for p in players:
             if p["projected_points"] is None:
                 p["projected_points"] = max(0.0, slope * p["price"] + intercept)
+
+        # Price-value mismatch flag: an established player priced well
+        # above what their own last-season output would predict (per this
+        # position's own price->points fit, reused from the debutant
+        # fallback above) AND with a significantly disrupted season (see
+        # DISRUPTED_SEASON_MINUTES_THRESHOLD) -- the combination that
+        # distinguishes "hidden value a truncated season is masking" from
+        # "the market just overpriced an ordinary season" (verified live:
+        # B.Fernandes undershoots his price-implied points by a similar
+        # margin to Isak, but played a near-full season -- not the same
+        # case). Informational, like availability_note, not baked into
+        # projected_points: no backtested basis for how much to adjust a
+        # projection by, and the whole point is that raw points already
+        # looks wrong for these players, not that this diagnostic is
+        # itself a better projection to rank by.
+        if len(established) > 1:
+            residuals = [
+                (slope * p["price"] + intercept) - p["projected_points"] for p in established
+            ]
+            residual_stdev = statistics.pstdev(residuals)
+            if residual_stdev > 0:
+                for p in established:
+                    minutes = p["last_season_minutes"]
+                    if minutes is None or minutes >= DISRUPTED_SEASON_MINUTES_THRESHOLD:
+                        continue
+                    implied = slope * p["price"] + intercept
+                    gap = implied - p["projected_points"]
+                    if gap >= PRICE_VALUE_GAP_SIGMA * residual_stdev:
+                        p["price_value_note"] = (
+                            f"Priced at £{p['price']:.1f}m -- well above what last season's "
+                            f"{p['projected_points']:.0f} points alone would suggest for this "
+                            f"position -- but played only {minutes} minutes. Possibly a season "
+                            "disrupted by injury/absence rather than a real decline; worth a "
+                            "second look rather than trusting the raw points ranking here."
+                        )
 
     valuations.sort(key=lambda v: v["projected_points"], reverse=True)
     return valuations

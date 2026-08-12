@@ -40,7 +40,12 @@ def element(
     penalties_order=None,
     direct_freekicks_order=None,
     corners_and_indirect_freekicks_order=None,
+    minutes=3000,
 ):
+    # minutes defaults to a near-full season (above
+    # DISRUPTED_SEASON_MINUTES_THRESHOLD) so existing tests don't
+    # accidentally trip the price_value_note flag -- tests that actually
+    # exercise it pass a low minutes value explicitly.
     return {
         "id": id_,
         "web_name": name,
@@ -54,6 +59,7 @@ def element(
         "penalties_order": penalties_order,
         "direct_freekicks_order": direct_freekicks_order,
         "corners_and_indirect_freekicks_order": corners_and_indirect_freekicks_order,
+        "minutes": minutes,
     }
 
 
@@ -443,3 +449,70 @@ def test_set_piece_duties_empty_when_not_first_choice_any_duty():
     result = get_player_valuations(client=client)
 
     assert result[0]["set_piece_duties"] == []
+
+
+# -- price_value_note -------------------------------------------------------
+
+
+def _price_value_test_pool():
+    # 10 established DEF along a clean price->points line (small alternating
+    # noise) so the fit is stable, plus one outlier priced at 10.0 but with
+    # only 20 points -- hand-verified via _fit_linear directly: this outlier
+    # lands at 2.66 sigma above the fit's residual stdev (comfortably over
+    # PRICE_VALUE_GAP_SIGMA=1.5), every normal point stays under 1.2 sigma.
+    elements = [
+        element(1, "D1", 1, 2, 50, 48),
+        element(2, "D2", 1, 2, 50, 52),
+        element(3, "D3", 1, 2, 60, 68),
+        element(4, "D4", 1, 2, 60, 72),
+        element(5, "D5", 1, 2, 70, 88),
+        element(6, "D6", 1, 2, 70, 92),
+        element(7, "D7", 1, 2, 80, 108),
+        element(8, "D8", 1, 2, 80, 112),
+        element(9, "D9", 1, 2, 90, 128),
+        element(10, "D10", 1, 2, 90, 132),
+    ]
+    return elements
+
+
+def test_price_value_note_flags_low_minutes_with_large_price_gap():
+    elements = _price_value_test_pool() + [
+        element(11, "InjuredOutlier", 1, 2, 100, 20, minutes=500),
+    ]
+    client = make_client(PRE_SEASON_EVENTS, elements)
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    assert by_name["InjuredOutlier"]["price_value_note"] is not None
+    assert "500 minutes" in by_name["InjuredOutlier"]["price_value_note"]
+    # None of the normal-fit players should trip the flag.
+    for name in ["D1", "D2", "D3", "D4", "D5", "D6", "D7", "D8", "D9", "D10"]:
+        assert by_name[name]["price_value_note"] is None
+
+
+def test_price_value_note_not_flagged_when_season_wasnt_disrupted():
+    # Same price/points gap as the outlier above, but a near-full season --
+    # this is "the market overpriced an ordinary season" (e.g. B.Fernandes,
+    # confirmed live), not hidden value a truncated season is masking.
+    elements = _price_value_test_pool() + [
+        element(11, "OverpricedNotInjured", 1, 2, 100, 20, minutes=3200),
+    ]
+    client = make_client(PRE_SEASON_EVENTS, elements)
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    assert by_name["OverpricedNotInjured"]["price_value_note"] is None
+
+
+def test_price_value_note_none_for_debutant():
+    elements = _price_value_test_pool() + [
+        element(11, "Debutant", 1, 2, 100, 0, minutes=0),
+    ]
+    client = make_client(PRE_SEASON_EVENTS, elements)
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    assert by_name["Debutant"]["price_value_note"] is None

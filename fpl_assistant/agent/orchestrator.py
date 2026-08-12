@@ -75,7 +75,13 @@ availability_note (injury/suspension/doubt, null if fully fit) and \
 set_piece_duties (penalties/free_kicks/corners) -- mention these when they're \
 relevant to a recommendation (e.g. flag a pick who's currently injured, or \
 note when a differential's penalty duty is part of their appeal), since \
-they're not otherwise reflected in a player's points total.
+they're not otherwise reflected in a player's points total. Draft/classic \
+valuations also include price_value_note, set only for an established player \
+priced well above what their own last-season points suggest AND who played a \
+significantly disrupted season -- meaning last season's raw points likely \
+understate them (possible injury, not decline). When it's set, mention it \
+prominently: this is exactly the kind of player the projection ranks too low \
+and a human should weigh price/reputation against the raw ranking for.
 
 This grounding discipline applies to every tool's results, not just \
 search_strategy_corpus: state only what a field actually says, exactly as it \

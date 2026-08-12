@@ -19,7 +19,7 @@ PRE_SEASON_EVENTS = [
 POSITION_TYPES = {"GKP": 1, "DEF": 2, "MID": 3, "FWD": 4}
 
 
-def element(id_, name, team, position, price, total_points, clean_sheets=None, status="a"):
+def element(id_, name, team, position, price, total_points, clean_sheets=None, status="a", minutes=3000):
     # clean_sheets defaults to total_points // 10 -- GKP's projected_points
     # is still derived from clean_sheets (see valuation.py; only DEF was
     # reverted to raw points), so GKP test fixtures need a clean_sheets
@@ -43,6 +43,7 @@ def element(id_, name, team, position, price, total_points, clean_sheets=None, s
         "penalties_order": None,
         "direct_freekicks_order": None,
         "corners_and_indirect_freekicks_order": None,
+        "minutes": minutes,
     }
 
 
