@@ -4,6 +4,16 @@ current_roster/drafted_players previously had to be typed in by hand.
 "Draft team tracking can be pure polling against element-status ... no
 manual tracking fallback ... needed" -- this is that polling, wired up.
 
+Sourced from DraftClient.get_choices, not get_element_status: verified
+live against a real 8-team, 120-pick draft that element-status stays
+stale for its entire duration (owner always None, league draft_status
+stuck at "pre") while choices updates pick-by-pick in real time. An
+earlier version of this module used element-status and had this exact
+bug -- see get_element_status's docstring for the live evidence.
+draft_status here is likewise derived from choices (pick count vs the
+full league's SQUAD_SIZE * league_size), not league["draft_status"],
+for the same reason.
+
 Deliberately doesn't call the classic-game FPLClient.get_bootstrap_static()
 for player names/positions via a second Draft-API bootstrap-static fetch:
 verified live that Draft and classic API element IDs and team IDs are
@@ -12,23 +22,18 @@ both), so the already-cached classic bootstrap-static is reused instead of
 a redundant fetch.
 
 Scope note: this resolves *drafted_players* and *current_roster* (from
-element-status's owner field) fully -- everything get_draft_recommendation
-needs except seed_position. Your draft slot isn't derivable from
-league/{id}/details pre-draft (order_method can be "random" with no seed
-assigned until the draft actually starts) and this module doesn't attempt
-to infer it from the choices feed either: unlike element-status, this
-project has no live in-progress draft to verify that feed's populated
-shape against (every league checked during development was still
-draft_status "pre", choices always empty) -- inventing an unverified
-parse of it would repeat exactly the mistake this whole codebase has
-consistently avoided (see e.g. the backtest module's insistence on
-verifying candidate signals against live data before trusting them).
-seed_position stays a required, human-supplied input.
+choices) fully -- everything get_draft_recommendation needs except
+seed_position. Your draft slot isn't derivable from league/{id}/details
+pre-draft (order_method can be "random" with no seed assigned until the
+draft actually starts), and choices only records a pick's round/entry, not
+which snake-order slot that entry drew -- seed_position stays a required,
+human-supplied input.
 """
 
 from fpl_assistant.api.client import FPLClient
 from fpl_assistant.api.draft_client import DraftClient
 from fpl_assistant.api.tools import POSITIONS
+from fpl_assistant.draft.constraints import SQUAD_SIZE
 
 
 def get_draft_state(
@@ -44,9 +49,9 @@ def get_draft_state(
     `my_entry_id` identifies which manager is "you" (see the `managers`
     list in the result for entry_id -> name mapping -- match by name if
     the user doesn't already know their own entry_id). If given, `my_
-    roster` is populated; if omitted, it's None and the caller only gets
-    drafted_players (e.g. for a first pass before you know your own
-    entry_id).
+    roster` is populated (in draft order, earliest round first); if
+    omitted, it's None and the caller only gets drafted_players (e.g. for
+    a first pass before you know your own entry_id).
 
     Raises ValueError if my_entry_id doesn't match any manager in the
     league.
@@ -68,32 +73,41 @@ def get_draft_state(
     if my_entry_id is not None and not any(m["entry_id"] == my_entry_id for m in managers):
         raise ValueError(f"my_entry_id {my_entry_id} is not a manager in league {league_id}")
 
-    element_status = draft_client.get_element_status(league_id)["element_status"]
+    choices = draft_client.get_choices(league_id)["choices"]
     bootstrap = client.get_bootstrap_static()
     elements_by_id = {e["id"]: e for e in bootstrap["elements"]}
     teams_by_id = {t["id"]: t for t in bootstrap["teams"]}
 
-    drafted_players = []
-    my_roster = [] if my_entry_id is not None else None
-    for status in element_status:
-        if status["owner"] is None:
-            continue
-        drafted_players.append(status["element"])
-        if my_entry_id is not None and status["owner"] == my_entry_id:
-            element = elements_by_id[status["element"]]
-            my_roster.append(
-                {
-                    "player_id": element["id"],
-                    "name": element["web_name"],
-                    "team": teams_by_id[element["team"]]["name"],
-                    "position": POSITIONS[element["element_type"]],
-                }
-            )
+    drafted_players = [choice["element"] for choice in choices]
+
+    my_roster = None
+    if my_entry_id is not None:
+        my_choices = sorted(
+            (c for c in choices if c["entry"] == my_entry_id),
+            key=lambda c: c["round"],
+        )
+        my_roster = [
+            {
+                "player_id": elements_by_id[c["element"]]["id"],
+                "name": elements_by_id[c["element"]]["web_name"],
+                "team": teams_by_id[elements_by_id[c["element"]]["team"]]["name"],
+                "position": POSITIONS[elements_by_id[c["element"]]["element_type"]],
+            }
+            for c in my_choices
+        ]
+
+    total_picks = SQUAD_SIZE * len(managers)
+    if len(choices) == 0:
+        draft_status = "pre"
+    elif len(choices) >= total_picks:
+        draft_status = "complete"
+    else:
+        draft_status = "in_progress"
 
     return {
         "league_id": league_id,
         "league_name": league["name"],
-        "draft_status": league["draft_status"],
+        "draft_status": draft_status,
         "draft_dt": league["draft_dt"],
         "league_size": len(managers),
         "managers": managers,
