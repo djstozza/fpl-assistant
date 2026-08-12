@@ -192,14 +192,15 @@ def get_my_team(team_id: int, client: FPLClient | None = None) -> dict:
 
 
 def get_fixtures(team_id: int, num_gameweeks: int = 5, client: FPLClient | None = None) -> dict:
-    """Upcoming fixture difficulty for the clubs of players in `team_id`'s squad."""
+    """Upcoming fixture difficulty for the clubs of players in `team_id`'s squad,
+    plus blank/double gameweek detection within that window.
+    """
     client = client or FPLClient()
     team = get_my_team(team_id, client=client)
     owned_club_names = {p["team"] for p in team["squad"]}
 
     bootstrap = client.get_bootstrap_static()
     teams_by_id = _index_by_id(bootstrap["teams"])
-    teams_by_name = {t["name"]: t for t in bootstrap["teams"]}
     promoted_clubs = _promoted_club_names(bootstrap)
 
     all_fixtures = client.get_fixtures()
@@ -241,11 +242,37 @@ def get_fixtures(team_id: int, num_gameweeks: int = 5, client: FPLClient | None 
                 }
             )
 
+    # Blank/double detection, not left for the caller to notice by counting
+    # entries in fixtures_by_club themselves -- ARCHITECTURE.md's "gameweek
+    # blanks/doubles" v2 consideration, and the same "precompute the fact
+    # rather than make the model tally a list correctly" pattern the eval
+    # harness's LLM-as-judge check already caught real bugs from elsewhere
+    # (get_classic_squad_recommendation's club_counts/default_max_per_club).
+    # A blank is an owned club with zero fixtures in a gameweek within the
+    # window; `upcoming` already excludes postponed-and-not-yet-rescheduled
+    # fixtures (event is None until FPL assigns a new gameweek), which is
+    # exactly how a real blank shows up here. A double is 2+ fixtures for
+    # one club in the same gameweek.
+    blank_gameweeks: dict[str, list[int]] = {}
+    double_gameweeks: dict[str, list[int]] = {}
+    for club, fixtures in by_club.items():
+        event_counts: dict[int, int] = {}
+        for f in fixtures:
+            event_counts[f["event"]] = event_counts.get(f["event"], 0) + 1
+        blanks = sorted(e for e in target_events if event_counts.get(e, 0) == 0)
+        doubles = sorted(e for e, count in event_counts.items() if count >= 2)
+        if blanks:
+            blank_gameweeks[club] = blanks
+        if doubles:
+            double_gameweeks[club] = doubles
+
     result = {
         "team_id": team_id,
         "from_event": current_event,
         "num_gameweeks": num_gameweeks,
         "fixtures_by_club": by_club,
+        "blank_gameweeks": blank_gameweeks,
+        "double_gameweeks": double_gameweeks,
         "promoted_clubs": sorted(promoted_clubs),
     }
     if promoted_clubs:

@@ -21,9 +21,9 @@ This was written as a pre-build spec; the sections below are kept as the origina
 - Eval harness with LLM-as-judge content-grounding check (`--judge` flag), dataset covering all tools
 - Backtesting module (`fpl_assistant/draft/backtest.py`), caching, promoted-club flagging, set-piece/availability data, departed-player filtering -- all "v1 additional considerations" below
 - RAG corpus: scoring rules, gameweek strategy, chip strategy, blanks/doubles -- all four files exist and are ingested (the "v2, not currently addressed" note on chip strategy further down is stale)
+- Blank/double gameweek detection in `get_fixtures` (`blank_gameweeks`/`double_gameweeks` per club, precomputed) -- distinct from the RAG content above, which covers the strategy question; this is the data-tool side. Verified against the live fixture list (380 upcoming fixtures scanned independently, zero doubles/blanks currently scheduled -- expected this early in the season, since they only appear once cup rounds create postponements later on); correctness of the detection logic itself is covered by unit tests with synthetic double/blank scenarios.
 
 **Not done** (still genuinely open, not stale claims):
-- Blank/double gameweek *modeling in the data tools* -- distinct from the RAG content above, which is done. `get_fixtures` doesn't detect or flag when an owned club has 0 or 2 fixtures in a gameweek; the caller has to notice from the raw per-gameweek list.
 - UI beyond the CLI
 - Live transfer/captain execution (needs FPL login)
 - Multi-provider support
@@ -172,7 +172,7 @@ Log (question, tools called, retrieved context, final answer) for every interact
 
 ### v2
 - **Chip strategy** — when to use wildcard, bench boost, triple captain, free hit (Classic). A natural RAG-answerable strategy question. **Built** — `corpus/chip-strategy.md`, ingested and confirmed retrievable live. (This note originally said "not currently addressed" — it was wrong by the time of the "Status" section's date above; check the corpus directory directly rather than trusting this list before recommending it as future work again.)
-- **Gameweek blanks/doubles** — postponed fixtures (cup collisions) mean some gameweeks have teams playing 0 or 2 games. Significantly affects transfer and captaincy advice. **Partially built**: `corpus/blanks-doubles.md` exists and is ingested (RAG-answerable strategy questions about blanks/doubles work). **Not built**: detection/flagging in the data tools themselves — `get_fixtures` doesn't call out when an owned club has 0 or 2 fixtures in the requested window, the caller has to notice from the raw per-gameweek fixture list. These are genuinely separate gaps; don't let the corpus file's existence read as this one being done too.
+- **Gameweek blanks/doubles** — postponed fixtures (cup collisions) mean some gameweeks have teams playing 0 or 2 games. Significantly affects transfer and captaincy advice. **Built**: `corpus/blanks-doubles.md` for the strategy question, and `get_fixtures`'s `blank_gameweeks`/`double_gameweeks` fields for the data-tool side (see Status section above) -- these were two genuinely separate gaps and both are now closed.
 
 ## Future extensions (not v1)
 - **Multi-provider support** — deprioritized for v1. Building a clean provider-agnostic layer (so a ChatGPT user could use this too) is a legitimate but separate skill from RAG/agents/eval, which is the core portfolio focus here. Revisit as a v2 experiment specifically for the evaluation story — e.g. comparing how different models handle the draft-recommendation reasoning or RAG-grounded answers — rather than as a day-one requirement. Still not built.

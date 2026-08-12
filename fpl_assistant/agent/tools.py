@@ -76,7 +76,10 @@ TOOL_SCHEMAS = [
         "description": (
             "Get upcoming fixture difficulty for the clubs of players in a team's "
             "squad, over the next N gameweeks. Useful for transfer and captaincy "
-            "planning based on opponent strength."
+            "planning based on opponent strength. Also returns blank_gameweeks and "
+            "double_gameweeks per club (explicit, already detected -- don't "
+            "recompute by counting fixtures_by_club entries yourself), relevant "
+            "for chip timing and squad coverage questions."
         ),
         "input_schema": {
             "type": "object",

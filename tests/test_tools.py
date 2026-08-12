@@ -127,6 +127,24 @@ def test_get_fixtures_handles_double_and_blank_gameweeks(bootstrap_static):
     assert arsenal_events.count(2) == 2  # double gameweek
     assert chelsea_events.count(3) == 0  # blank gameweek
 
+    # Explicit detection, not left for the caller to notice by counting
+    # fixtures_by_club entries themselves.
+    assert result["double_gameweeks"] == {"Arsenal": [2]}
+    assert result["blank_gameweeks"] == {"Chelsea": [3]}
+
+
+def test_get_fixtures_no_blanks_or_doubles_when_every_club_plays_once_per_gameweek(bootstrap_static):
+    fixtures = [
+        {"event": 2, "finished": False, "team_h": 1, "team_a": 2, "team_h_difficulty": 3, "team_a_difficulty": 4},
+        {"event": 3, "finished": False, "team_h": 2, "team_a": 1, "team_h_difficulty": 2, "team_a_difficulty": 2},
+    ]
+    client = make_mock_client(bootstrap_static, fixtures=fixtures)
+
+    result = tools.get_fixtures(12345, num_gameweeks=2, client=client)
+
+    assert result["blank_gameweeks"] == {}
+    assert result["double_gameweeks"] == {}
+
 
 def test_get_player_stats_includes_recent_history(bootstrap_static):
     element_summary = {
