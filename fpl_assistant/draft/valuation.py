@@ -126,6 +126,19 @@ DISRUPTED_SEASON_MINUTES_THRESHOLD = 2000
 # ordinary ~1σ scatter every position has.
 PRICE_VALUE_GAP_SIGMA = 1.5
 
+# Weight given to the price-implied estimate (vs the player's own raw,
+# season-truncated points) when a price_value_note fires. A straight
+# average, not a full replacement: verified live that a full replacement
+# (100% price-implied) is too aggressive -- it put Palmer at 205 projected
+# points, ahead of nearly every MID's actual last season, when the goal
+# is "make an appearance as a real, flagged possibility," not "assume the
+# market's price is more correct than the season that actually happened."
+# A 50/50 average of the two real signals (what they actually did in
+# limited minutes, and what the market thinks they're worth) lands Isak
+# at ~88 points (a plausible mid-round FWD) and Palmer at ~160 (a strong
+# but not top-tier MID) instead.
+PRICE_VALUE_ADJUSTMENT_WEIGHT = 0.5
+
 
 def _season_has_started(bootstrap: dict) -> bool:
     return any(event["finished"] for event in bootstrap["events"])
@@ -164,9 +177,11 @@ def get_player_valuations(
     stays honest about what actually happened), last_season_clean_sheets
     (same deal, raw signal), last_season_minutes (same deal), projected_points
     (the value actually used for ranking -- see module docstring for how
-    it's derived per position), high_variance, availability_note (injury/
-    suspension/doubt, None if fully available -- see _availability_note),
-    set_piece_duties (see _set_piece_duties), price_value_note (see
+    it's derived per position; adjusted, not just raw last_season_points,
+    when price_value_note fires -- see PRICE_VALUE_ADJUSTMENT_WEIGHT),
+    high_variance, availability_note (injury/suspension/doubt, None if
+    fully available -- see _availability_note), set_piece_duties (see
+    _set_piece_duties), price_value_note (see
     DISRUPTED_SEASON_MINUTES_THRESHOLD/PRICE_VALUE_GAP_SIGMA -- None unless
     flagged), draft_rank (FPL's own staff-curated overall pre-draft ranking,
     from the Draft API -- None unless `draft_client` is explicitly passed).
@@ -262,11 +277,11 @@ def get_player_valuations(
         # "the market just overpriced an ordinary season" (verified live:
         # B.Fernandes undershoots his price-implied points by a similar
         # margin to Isak, but played a near-full season -- not the same
-        # case). Informational, like availability_note, not baked into
-        # projected_points: no backtested basis for how much to adjust a
-        # projection by, and the whole point is that raw points already
-        # looks wrong for these players, not that this diagnostic is
-        # itself a better projection to rank by.
+        # case). Unlike availability_note, this DOES adjust projected_points
+        # (see PRICE_VALUE_ADJUSTMENT_WEIGHT) -- verified live that leaving
+        # it purely informational let a real elite-draft_rank player (Isak,
+        # FPL's own draft_rank 5) sit at a *negative* VOR, invisible to any
+        # ranking that reads projected_points/vor rather than this note.
         if len(established) > 1:
             residuals = [
                 (slope * p["price"] + intercept) - p["projected_points"] for p in established
@@ -278,14 +293,21 @@ def get_player_valuations(
                     if minutes is None or minutes >= DISRUPTED_SEASON_MINUTES_THRESHOLD:
                         continue
                     implied = slope * p["price"] + intercept
-                    gap = implied - p["projected_points"]
+                    raw_points = p["projected_points"]
+                    gap = implied - raw_points
                     if gap >= PRICE_VALUE_GAP_SIGMA * residual_stdev:
+                        adjusted = (
+                            1 - PRICE_VALUE_ADJUSTMENT_WEIGHT
+                        ) * raw_points + PRICE_VALUE_ADJUSTMENT_WEIGHT * implied
+                        p["projected_points"] = adjusted
                         p["price_value_note"] = (
                             f"Priced at £{p['price']:.1f}m -- well above what last season's "
-                            f"{p['projected_points']:.0f} points alone would suggest for this "
-                            f"position -- but played only {minutes} minutes. Possibly a season "
-                            "disrupted by injury/absence rather than a real decline; worth a "
-                            "second look rather than trusting the raw points ranking here."
+                            f"{raw_points:.0f} points alone would suggest for this position -- "
+                            f"but played only {minutes} minutes. Possibly a season disrupted by "
+                            "injury/absence rather than a real decline, so projected_points has "
+                            f"been adjusted to {adjusted:.0f} (a straight average of last "
+                            f"season's raw {raw_points:.0f} and this price's implied "
+                            f"{implied:.0f}) rather than trusting the raw points figure alone."
                         )
 
     valuations.sort(key=lambda v: v["projected_points"], reverse=True)

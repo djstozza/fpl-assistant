@@ -491,6 +491,31 @@ def test_price_value_note_flags_low_minutes_with_large_price_gap():
         assert by_name[name]["price_value_note"] is None
 
 
+def test_price_value_note_adjusts_projected_points_not_just_informational():
+    # Hand-verified against _fit_linear directly (including InjuredOutlier
+    # itself in the fit, same as the real pipeline -- its own (price=10.0,
+    # points=20) pair is part of `established` when the fit is computed):
+    # slope=7.42, intercept=29.68, so price-implied points at 10.0m =
+    # 103.87. Adjusted = average of raw (20) and implied (103.87) = 61.94
+    # -- not the raw 20 (which would leave a real elite-reputation player
+    # invisible to VOR) and not the full 103.87 (verified live a full
+    # replacement is too aggressive elsewhere, see
+    # PRICE_VALUE_ADJUSTMENT_WEIGHT).
+    elements = _price_value_test_pool() + [
+        element(11, "InjuredOutlier", 1, 2, 100, 20, minutes=500),
+    ]
+    client = make_client(PRE_SEASON_EVENTS, elements)
+
+    result = get_player_valuations(client=client)
+    by_name = {v["name"]: v for v in result}
+
+    assert by_name["InjuredOutlier"]["projected_points"] == pytest.approx(61.935, abs=0.01)
+    assert "adjusted to 62" in by_name["InjuredOutlier"]["price_value_note"]
+    # last_season_points stays the honest raw figure -- only
+    # projected_points (the ranking signal) is adjusted.
+    assert by_name["InjuredOutlier"]["last_season_points"] == 20
+
+
 def test_price_value_note_not_flagged_when_season_wasnt_disrupted():
     # Same price/points gap as the outlier above, but a near-full season --
     # this is "the market overpriced an ordinary season" (e.g. B.Fernandes,
