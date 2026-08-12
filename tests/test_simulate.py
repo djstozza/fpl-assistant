@@ -230,6 +230,46 @@ def test_weighted_pick_falls_back_to_uniform_when_all_candidates_are_high_varian
     assert picked_ids == {1, 2}
 
 
+def test_weighted_pick_favors_high_draft_rank_over_slightly_better_raw_vor():
+    # Same "hidden gem" pattern as get_draft_recommendation's target-list
+    # blend (see test_vor.py's test_blended_percentile_surfaces_hidden_gem)
+    # -- verifies the simulation's own pick selection, not just the
+    # target list shown to the user, now accounts for draft_rank. Without
+    # this, a mock 8-team board had Saka fall to round 4 despite FPL's
+    # own draft_rank of 3, since simulate_draft only ever saw raw VOR.
+    from fpl_assistant.draft.simulate import _weighted_pick
+
+    candidates = [
+        player(1, "A", "MID", "ClubA", 100),
+        player(2, "B", "MID", "ClubB", 90),
+        player(3, "HiddenGem", "MID", "ClubC", 80),
+        player(4, "D", "MID", "ClubD", 70),
+        player(5, "E", "MID", "ClubE", 60),
+    ]
+    candidates[0]["draft_rank"] = 100
+    candidates[1]["draft_rank"] = 90
+    candidates[2]["draft_rank"] = 1
+    candidates[3]["draft_rank"] = 80
+    candidates[4]["draft_rank"] = 70
+
+    trials = 500
+    picked = [
+        _weighted_pick(
+            random.Random(seed), candidates, top_k=5, temperature=15.0, position_penalties={}
+        )["player_id"]
+        for seed in range(trials)
+    ]
+
+    # Expected P(HiddenGem) ~= 32.7% (blended_effective_vor gives it 90,
+    # everyone else 80, softmax at temperature=15) -- comfortably above
+    # both a uniform 20% and any single rival's share.
+    from collections import Counter
+
+    counts = Counter(picked)
+    assert counts[3] / trials > 0.25
+    assert counts[3] == max(counts.values())
+
+
 def test_simulate_draft_rejects_non_positive_temperature():
     with pytest.raises(ValueError, match="temperature"):
         simulate_draft([], league_size=2, rounds=1, temperature=0)

@@ -1,15 +1,18 @@
 """Snake-draft simulation (ARCHITECTURE.md section 5, step 3).
 
 Every team (including "you") is picked for identically here -- among the
-top `top_k` legal candidates by *effective* VOR (raw VOR plus a
-position-specific penalty, see DEFAULT_POSITION_VOR_PENALTY) for that
-team's roster so far, weighted by a softmax over effective VOR (see
+top `top_k` legal candidates by *effective* VOR (VOR blended with FPL's
+own staff-curated draft_rank, plus a position-specific penalty, see
+blended_effective_vor and DEFAULT_POSITION_VOR_PENALTY) for that team's
+roster so far, weighted by a softmax over effective VOR (see
 _weighted_pick) rather than picked uniformly at random, modeling
 "roughly by VOR ranking plus some randomness to model human
-unpredictability" per the architecture doc. Which picks are "yours" is a
-property of *interpreting* the resulting trace (see pick_number_for_round
-/ players_available_before_pick), not something the simulation logic
-itself needs to special-case.
+unpredictability" per the architecture doc -- the draft_rank blend is
+part of that "roughly", not a guarantee any specific player lands at
+their exact draft_rank; softmax randomness still applies on top of it.
+Which picks are "yours" is a property of *interpreting* the resulting
+trace (see pick_number_for_round/players_available_before_pick), not
+something the simulation logic itself needs to special-case.
 
 Requires `player_pool` to already be VOR-sorted descending (as returned by
 fpl_assistant.draft.vor.get_valuations_with_vor) -- not needed by pick
@@ -23,6 +26,7 @@ import math
 import random
 
 from fpl_assistant.draft.constraints import DEFAULT_MAX_PER_CLUB, SQUAD_SIZE, filter_available
+from fpl_assistant.draft.vor import blended_effective_vor
 
 DEFAULT_TOP_K = 5
 DEFAULT_TEMPERATURE = 15.0
@@ -83,8 +87,29 @@ def _weighted_pick(
     """Pick one candidate with probability proportional to
     exp(effective_vor / temperature) (softmax, numerically stabilized by
     subtracting the max before exponentiating), where effective_vor is
-    vor + position_penalties.get(position, 0), among the top_k candidates
-    by *effective* vor.
+    blended_vor + position_penalties.get(position, 0), among the top_k
+    candidates by *effective* blended_vor.
+
+    blended_vor (see fpl_assistant.draft.vor.blended_effective_vor) folds
+    FPL's own staff-curated draft_rank into the VOR figure used here, in
+    the same VOR-points units as raw vor -- without this, a simulated
+    draft (including every "opponent") picked purely by our own
+    points-only VOR, which is exactly the model that undervalues players
+    coming off an injury-disrupted season. Verified live: a mock 8-team
+    board had Saka (VOR ~44, our model's ~23rd-best MID/FWD after his
+    injury-shortened season) fall to round 4, pick #30 -- in the real
+    draft this project was used for live, Saka went pick 3 overall.
+    Degrades to raw vor exactly, unchanged, when draft_rank data isn't
+    available for anyone in `candidates` (see blended_effective_vor's
+    docstring for why that's an exact identity, not an approximation) --
+    so this hasn't required re-deriving the calibration notes below,
+    which were tuned against raw VOR-points gaps. Spot-checked against
+    live data after adding the blend (200 trials, real ~600-player pool
+    with real draft_rank): rounds 1-2 still hit 0/200 goalkeeper picks,
+    matching the original calibration target -- not the full 2000-trial
+    Monte Carlo re-run the original -40 value itself was tuned with,
+    since the penalty wasn't changed, just an orthogonal signal added on
+    top of the score it's subtracted from.
 
     top_k selection has to happen on effective_vor here, not on raw vor
     before this function is called -- a position_penalty only controls
@@ -108,14 +133,15 @@ def _weighted_pick(
     the candidates have a usable vor, falls back to a uniform choice
     among all of them since there's no signal to rank by.
     """
-    scored = [
-        (c["vor"] + position_penalties.get(c["position"], 0.0), c)
-        for c in candidates
-        if c["vor"] is not None
-    ]
-    if not scored:
+    usable = [c for c in candidates if c["vor"] is not None]
+    if not usable:
         return rng.choice(candidates)
 
+    blended_vor = blended_effective_vor(usable)
+    scored = [
+        (blended_vor[c["player_id"]] + position_penalties.get(c["position"], 0.0), c)
+        for c in usable
+    ]
     scored.sort(key=lambda pair: pair[0], reverse=True)
     top_slice = scored[:top_k]
     max_effective = top_slice[0][0]

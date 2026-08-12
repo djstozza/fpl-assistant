@@ -42,64 +42,21 @@ from fpl_assistant.draft.simulate import (
     players_available_before_pick,
     simulate_draft,
 )
-from fpl_assistant.draft.vor import get_valuations_with_vor
+from fpl_assistant.draft.vor import DRAFT_RANK_BLEND_WEIGHT, blended_percentile, get_valuations_with_vor
 
 DEFAULT_TARGETS_PER_ROUND = 3
 
-# How much weight draft_rank (FPL's own staff-curated overall pre-draft
-# ranking) gets against our own VOR when ordering targets, as a straight
-# 50/50 blend of each candidate's percentile on both scales. Verified
-# live the two signals mostly agree (most players land within a few
-# spots of each other on both), but diverge sharply for a specific,
-# real pattern our points-only VOR structurally can't see: players
-# coming off an injury-disrupted season (Saka, Palmer, Isak, Havertz --
-# all confirmed real 2025/26 cases) and big transfers/role upgrades
-# (Wirtz, Mbeumo, Doku). A straight 50/50 average, not a small nudge,
-# because the divergent cases are exactly the ones worth surfacing
-# higher, not smoothing over.
-DRAFT_RANK_BLEND_WEIGHT = 0.5
-
 
 def _rank_targets_by_blended_score(candidates: list[dict]) -> list[dict]:
-    """Re-orders `candidates` (already VOR-sorted on input) by a blend of
-    VOR-percentile and draft_rank-percentile within just this candidate
-    set, not global VOR/draft_rank -- keeps both signals on the same 0-1
-    scale regardless of how many candidates are being compared, avoiding
-    any unit/scale mismatch between VOR (points) and draft_rank (an
-    integer 1-600ish).
-
-    A candidate with no draft_rank (draft_client wasn't passed, or FPL
-    hasn't assigned one) gets the worst draft_rank percentile (0) rather
-    than crashing or being dropped -- degrades to trusting VOR alone for
-    that one player, not a hard failure.
+    """Re-orders `candidates` by vor.blended_percentile (VOR blended with
+    FPL's own staff-curated draft_rank -- see that function and
+    DRAFT_RANK_BLEND_WEIGHT for the calibration reasoning, which this
+    function shares with simulate_draft's own pick selection).
     """
-    n = len(candidates)
-    if n <= 1:
+    if len(candidates) <= 1:
         return list(candidates)
-
-    # Input is already VOR-descending (see players_available_before_pick),
-    # so position in the list directly gives the VOR percentile.
-    vor_percentile = {
-        p["player_id"]: 1 - (i / (n - 1)) for i, p in enumerate(candidates)
-    }
-
-    by_draft_rank = sorted(
-        candidates,
-        key=lambda p: p["draft_rank"] if p.get("draft_rank") is not None else float("inf"),
-    )
-    draft_rank_percentile = {}
-    for i, p in enumerate(by_draft_rank):
-        draft_rank_percentile[p["player_id"]] = (
-            0.0 if p.get("draft_rank") is None else 1 - (i / (n - 1))
-        )
-
-    def blended_score(p: dict) -> float:
-        return (
-            (1 - DRAFT_RANK_BLEND_WEIGHT) * vor_percentile[p["player_id"]]
-            + DRAFT_RANK_BLEND_WEIGHT * draft_rank_percentile[p["player_id"]]
-        )
-
-    return sorted(candidates, key=blended_score, reverse=True)
+    scores = blended_percentile(candidates)
+    return sorted(candidates, key=lambda p: scores[p["player_id"]], reverse=True)
 
 
 def get_draft_recommendation(
