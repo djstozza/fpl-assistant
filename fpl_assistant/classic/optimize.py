@@ -36,10 +36,16 @@ starting XI formation validity" consideration from ARCHITECTURE.md section
 import pulp
 
 from fpl_assistant.api.client import FPLClient
-from fpl_assistant.draft.constraints import DEFAULT_MAX_PER_CLUB, SQUAD_SIZE, SQUAD_SLOTS
+from fpl_assistant.draft.constraints import SQUAD_SIZE, SQUAD_SLOTS
 from fpl_assistant.draft.valuation import get_player_valuations
 
 DEFAULT_BUDGET = 100.0
+# Classic FPL's genuine, documented rule -- distinct from the Draft
+# game, which (verified live, see draft/constraints.py's
+# DEFAULT_MAX_PER_CLUB) enforces no per-club cap at all. Deliberately
+# not shared with that module's constant even though they used to hold
+# the same value by coincidence.
+DEFAULT_MAX_PER_CLUB = 3
 POSITION_ORDER = {"GKP": 0, "DEF": 1, "MID": 2, "FWD": 3}
 STARTING_XI_SIZE = 11
 # Valid Classic FPL formations: exactly 1 GKP, and outfield counts within

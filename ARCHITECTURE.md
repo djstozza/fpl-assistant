@@ -25,12 +25,13 @@ This was written as a pre-build spec; the sections below are kept as the origina
 - `price_value_note` flag on `get_player_valuations`/VOR output -- surfaces established players whose last season was injury/absence-disrupted rather than a real decline (price/points regression residual + minutes threshold), so the draft engine doesn't silently underrate them. Calibrated against real 2025/26 cases (Isak, Saka).
 - `draft_rank` blend in `get_draft_recommendation` -- targets are now ranked by a 50/50 percentile blend of our own VOR and FPL's own staff-curated `draft_rank`, not VOR alone. Verified live: our points-only VOR had Saka/Isak/Palmer at VOR ranks 23/106/62 (MID+FWD); the blend moves them to 9/53/25.
 - `get_draft_state` now sources drafted_players/my_roster/draft_status from `draft/{id}/choices`, not `league/{id}/element-status` -- the latter was found live to never update during an actual draft (stayed "pre"/all-undrafted for a full 120-pick draft). Re-verified live against the completed draft and a still-untouched league.
+- `evaluate_trade` -- evaluates a proposed Draft league trade (players_out/players_in against current_roster): VOR delta, draft_rank delta, price_value_note pass-through, and whether the resulting roster stays legal. Deliberately returns facts, not a "good trade or not" verdict (no live trade data yet to calibrate a threshold) -- the agent synthesizes a recommendation from the numbers. `resolve_roster`/`validate_roster_legality` were pulled out of `recommend.py` into `constraints.py` so both tools share one legality check.
+- Fixed a real wrong assumption found while building the above: `max_per_club` defaulted to 3 everywhere (copied from Classic FPL's genuine 3-per-club rule), but the Draft game enforces no per-club cap at all -- confirmed live two ways, a real completed draft (league 29028) legally rostered 5 Arsenal players, and the Draft API's `bootstrap-static` settings has no club-limit field. `draft/constraints.py`'s `DEFAULT_MAX_PER_CLUB` is now `SQUAD_SIZE` (effectively unconstrained); `classic/optimize.py` now has its own, correctly-still-3, decoupled constant.
 
 **Not done** (still genuinely open, not stale claims):
 - UI beyond the CLI
 - Live transfer/captain execution (needs FPL login)
 - Multi-provider support
-- Trade evaluator -- floated mid-draft as a good next feature, not started yet
 
 ## System overview
 

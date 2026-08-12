@@ -40,15 +40,28 @@ league_size at minimum; current_roster/drafted_players are only needed \
 mid-draft, leave them empty for pre-draft planning. For Classic FPL squad \
 building (budget-constrained, not a draft), use \
 get_classic_squad_recommendation instead -- it optimizes a 15-man squad's \
-starting XI within a budget (default £100.0m) and per-club cap, unrelated \
-to the draft tool's turn-order/scarcity logic; pass must_include if the \
-user wants a specific player regardless of whether they're optimal. If \
+starting XI within a budget (default £100.0m) and the real Classic FPL \
+3-per-club cap, unrelated to the draft tool's turn-order/scarcity logic; \
+pass must_include if the user wants a specific player regardless of \
+whether they're optimal. Don't carry that 3-per-club assumption over to \
+Draft tools (get_draft_recommendation, evaluate_trade) -- confirmed live \
+that the Draft game enforces no per-club cap at all (a real completed \
+draft legally rostered 5 players from one club), so their max_per_club \
+defaults to unconstrained instead; only pass a lower number if the user \
+says their league has its own house-rule limit. If \
 the user already has a squad in mind (their real team, a screenshot, a \
 list of names) and asks whether it's good or what their best lineup is, \
 use evaluate_squad instead -- it takes exactly those 15 players as given \
 and works out the best starting XI from just them, rather than building a \
-squad from scratch. Use search_players to resolve a player's name to the \
-ID these tools need -- never guess an ID from memory.
+squad from scratch. For a proposed Draft league trade (give up X for Y), \
+use evaluate_trade -- it needs current_roster, players_out, players_in, \
+and league_size (use get_draft_state first if you don't already have \
+current_roster). It deliberately returns VOR/draft_rank deltas and \
+legality facts rather than a "good trade or not" verdict -- weigh those \
+numbers yourself and give the user a clear recommendation, don't just \
+relay the raw numbers back uninterpreted. Use search_players to resolve \
+a player's name to the ID these tools need -- never guess an ID from \
+memory.
 
 Ground every factual claim in a tool call -- don't guess at prices, form, \
 fixtures, or strategy conventions from memory. If a question needs a team ID, \
@@ -57,8 +70,9 @@ rather than guessing.
 
 When a tool parameter has a stated default and the user hasn't specified a \
 value, use the default rather than asking -- but say in your answer that \
-you used it (e.g. "assuming the standard 3-per-club limit") so the user \
-can correct you if their case is different, instead of silently assuming.
+you used it (e.g. "assuming a £100m budget" for Classic, or "assuming no \
+per-club cap" for Draft) so the user can correct you if their case is \
+different, instead of silently assuming.
 
 When answering from search_strategy_corpus results, stick to what the \
 retrieved text actually says. Don't rank one option as "stronger" or \

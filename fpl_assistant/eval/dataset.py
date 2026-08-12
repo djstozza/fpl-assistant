@@ -19,6 +19,11 @@ deterministic instead of depending on the model asking for one:
   and live draft-state tools. Player names, not IDs, are used
   deliberately in cases that should exercise search_players -- passing a
   bare ID would let the model skip that resolution step entirely.
+- Mbeumo (id 427, Man Utd) and Watkins (id 55, Aston Villa) in the
+  evaluate_trade case were confirmed live via search_players while adding
+  the trade evaluator (Anthony Gordon, an earlier candidate for that case,
+  turned out not to be in the current player pool at all -- checked
+  directly rather than assumed).
 """
 
 EVAL_QUESTIONS = [
@@ -100,5 +105,17 @@ EVAL_QUESTIONS = [
         ),
         "expected_tools": {"search_players", "evaluate_squad"},
         "forbidden_tools": {"get_classic_squad_recommendation"},
+    },
+    {
+        "question": (
+            "In my FPL Draft league (8 teams), my current 15-man squad is: "
+            "Raya, Donnarumma, Gabriel, Guéhi, Virgil, Senesi, Tarkowski, "
+            "B.Fernandes, Semenyo, Gibbs-White, Rice, Anderson, Haaland, "
+            "Thiago, Walle Egeli. Someone's offered me a trade: I give up "
+            "Thiago and Walle Egeli, and get Bryan Mbeumo and Ollie Watkins "
+            "in return. Is that a good trade for me?"
+        ),
+        "expected_tools": {"search_players", "evaluate_trade"},
+        "forbidden_tools": {"get_classic_squad_recommendation", "get_draft_recommendation"},
     },
 ]

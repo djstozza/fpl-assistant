@@ -6,6 +6,7 @@ from fpl_assistant.api.draft_client import DraftAPIError
 from fpl_assistant.classic import optimize as classic_optimize
 from fpl_assistant.draft import recommend as draft_recommend
 from fpl_assistant.draft import state as draft_state
+from fpl_assistant.draft import trade as draft_trade
 
 
 def test_execute_tool_rejects_negative_team_id():
@@ -180,7 +181,9 @@ def test_execute_tool_search_strategy_corpus_wraps_retriever_exceptions():
 def test_execute_tool_get_draft_recommendation_success(monkeypatch):
     captured = {}
 
-    def fake_recommend(seed_position, league_size, current_roster, drafted_players, max_per_club, client):
+    def fake_recommend(
+        seed_position, league_size, current_roster, drafted_players, max_per_club, client, draft_client
+    ):
         captured.update(
             seed_position=seed_position,
             league_size=league_size,
@@ -212,7 +215,9 @@ def test_execute_tool_get_draft_recommendation_success(monkeypatch):
 def test_execute_tool_get_draft_recommendation_defaults_optional_fields(monkeypatch):
     captured = {}
 
-    def fake_recommend(seed_position, league_size, current_roster, drafted_players, max_per_club, client):
+    def fake_recommend(
+        seed_position, league_size, current_roster, drafted_players, max_per_club, client, draft_client
+    ):
         captured.update(current_roster=current_roster, drafted_players=drafted_players, max_per_club=max_per_club)
         return []
 
@@ -223,7 +228,9 @@ def test_execute_tool_get_draft_recommendation_defaults_optional_fields(monkeypa
     )
 
     assert "error" not in result
-    assert captured == {"current_roster": [], "drafted_players": [], "max_per_club": 3}
+    # Draft's real default is "unconstrained" (SQUAD_SIZE=15), not Classic
+    # FPL's 3-per-club rule -- see draft/constraints.py's DEFAULT_MAX_PER_CLUB.
+    assert captured == {"current_roster": [], "drafted_players": [], "max_per_club": 15}
 
 
 def test_execute_tool_get_draft_recommendation_rejects_missing_required_fields():
@@ -602,6 +609,158 @@ def test_execute_tool_get_draft_state_passes_draft_client_through(monkeypatch):
     execute_tool(
         "get_draft_state",
         {"league_id": 1, "my_entry_id": None},
+        MagicMock(),
+        draft_client=sentinel_draft_client,
+    )
+
+    assert captured["draft_client"] is sentinel_draft_client
+
+
+def test_execute_tool_get_draft_recommendation_passes_draft_client_through(monkeypatch):
+    captured = {}
+    sentinel_draft_client = object()
+
+    def fake_recommend(
+        seed_position, league_size, current_roster, drafted_players, max_per_club, client, draft_client
+    ):
+        captured["draft_client"] = draft_client
+        return []
+
+    monkeypatch.setattr(draft_recommend, "get_draft_recommendation", fake_recommend)
+
+    execute_tool(
+        "get_draft_recommendation",
+        {"seed_position": 1, "league_size": 8},
+        MagicMock(),
+        draft_client=sentinel_draft_client,
+    )
+
+    assert captured["draft_client"] is sentinel_draft_client
+
+
+def test_execute_tool_evaluate_trade_success(monkeypatch):
+    captured = {}
+
+    def fake_evaluate_trade(
+        players_out, players_in, current_roster, league_size, max_per_club, client, draft_client
+    ):
+        captured.update(
+            players_out=players_out,
+            players_in=players_in,
+            current_roster=current_roster,
+            league_size=league_size,
+            max_per_club=max_per_club,
+        )
+        return {"vor_delta": 12.5}
+
+    monkeypatch.setattr(draft_trade, "evaluate_trade", fake_evaluate_trade)
+
+    result = execute_tool(
+        "evaluate_trade",
+        {
+            "players_out": [1],
+            "players_in": [2],
+            "current_roster": [1, 3, 4],
+            "league_size": 8,
+            "max_per_club": 15,
+        },
+        MagicMock(),
+    )
+
+    assert "error" not in result
+    assert result == {"vor_delta": 12.5}
+    assert captured == {
+        "players_out": [1],
+        "players_in": [2],
+        "current_roster": [1, 3, 4],
+        "league_size": 8,
+        "max_per_club": 15,
+    }
+
+
+def test_execute_tool_evaluate_trade_defaults_max_per_club_to_unconstrained(monkeypatch):
+    captured = {}
+
+    def fake_evaluate_trade(
+        players_out, players_in, current_roster, league_size, max_per_club, client, draft_client
+    ):
+        captured["max_per_club"] = max_per_club
+        return {}
+
+    monkeypatch.setattr(draft_trade, "evaluate_trade", fake_evaluate_trade)
+
+    execute_tool(
+        "evaluate_trade",
+        {"players_out": [1], "players_in": [2], "current_roster": [1, 3, 4], "league_size": 8},
+        MagicMock(),
+    )
+
+    # Draft's real default is "unconstrained" (SQUAD_SIZE=15), not Classic
+    # FPL's 3-per-club rule.
+    assert captured["max_per_club"] == 15
+
+
+def test_execute_tool_evaluate_trade_rejects_non_list_players_out():
+    result = execute_tool(
+        "evaluate_trade",
+        {
+            "players_out": "not-a-list",
+            "players_in": [2],
+            "current_roster": [1, 3, 4],
+            "league_size": 8,
+        },
+        MagicMock(),
+    )
+    assert "error" in result
+    assert "players_out" in result["error"]
+
+
+def test_execute_tool_evaluate_trade_rejects_bool_in_players_in():
+    result = execute_tool(
+        "evaluate_trade",
+        {
+            "players_out": [1],
+            "players_in": [True],
+            "current_roster": [1, 3, 4],
+            "league_size": 8,
+        },
+        MagicMock(),
+    )
+    assert "error" in result
+    assert "players_in" in result["error"]
+
+
+def test_execute_tool_evaluate_trade_wraps_domain_value_error(monkeypatch):
+    def fake_evaluate_trade(*args, **kwargs):
+        raise ValueError("players_out contains players not on current_roster: [2]")
+
+    monkeypatch.setattr(draft_trade, "evaluate_trade", fake_evaluate_trade)
+
+    result = execute_tool(
+        "evaluate_trade",
+        {"players_out": [2], "players_in": [3], "current_roster": [1], "league_size": 8},
+        MagicMock(),
+    )
+
+    assert "error" in result
+    assert "players_out contains players not on current_roster" in result["error"]
+
+
+def test_execute_tool_evaluate_trade_passes_draft_client_through(monkeypatch):
+    captured = {}
+    sentinel_draft_client = object()
+
+    def fake_evaluate_trade(
+        players_out, players_in, current_roster, league_size, max_per_club, client, draft_client
+    ):
+        captured["draft_client"] = draft_client
+        return {}
+
+    monkeypatch.setattr(draft_trade, "evaluate_trade", fake_evaluate_trade)
+
+    execute_tool(
+        "evaluate_trade",
+        {"players_out": [1], "players_in": [2], "current_roster": [1, 3, 4], "league_size": 8},
         MagicMock(),
         draft_client=sentinel_draft_client,
     )

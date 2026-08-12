@@ -13,8 +13,10 @@ from fpl_assistant.api.client import FPLAPIError, FPLClient
 from fpl_assistant.api import tools as fpl_tools
 from fpl_assistant.api.draft_client import DraftAPIError, DraftClient
 from fpl_assistant.classic import optimize as classic_optimize
+from fpl_assistant.draft import constraints as draft_constraints
 from fpl_assistant.draft import recommend as draft_recommend
 from fpl_assistant.draft import state as draft_state
+from fpl_assistant.draft import trade as draft_trade
 from fpl_assistant.rag.retrieve import Retriever
 
 # FPL entity IDs are small positive integers in practice (low hundreds of
@@ -271,9 +273,14 @@ TOOL_SCHEMAS = [
                 "max_per_club": {
                     "type": "integer",
                     "description": (
-                        "Max players allowed from one club per squad. Defaults to 3 "
-                        "(the standard FPL rule) if not specified -- don't ask the user "
-                        "for this unless they mention their league uses a different limit."
+                        "Max players allowed from one club per squad. Unlike Classic FPL, "
+                        "the Draft game enforces no per-club cap by default (confirmed live "
+                        "against both a real league's settings and an actual completed "
+                        "draft) -- pass 15 (i.e. effectively unconstrained, since no squad "
+                        "can exceed 15 players total anyway) unless the user says their "
+                        "league imposes its own house-rule limit, in which case pass that "
+                        "number instead. Don't default to 3 here -- that's the Classic FPL "
+                        "rule, not Draft's."
                     ),
                 },
             },
@@ -363,6 +370,64 @@ TOOL_SCHEMAS = [
                 },
             },
             "required": ["player_ids"],
+            "additionalProperties": False,
+        },
+        "strict": True,
+    },
+    {
+        "name": "evaluate_trade",
+        "description": (
+            "Evaluate a proposed Draft league trade: giving up players_out "
+            "(must already be on current_roster) for players_in (must not "
+            "already be on it). Returns VOR and draft_rank deltas for the "
+            "swap, any price_value_note on the traded players, and whether "
+            "the resulting 15-man roster would still be legal (squad slots, "
+            "per-club limit) -- it does NOT return a 'good trade or not' "
+            "verdict, so weigh the numbers yourself when answering. Use "
+            "get_draft_state first if you don't already have current_roster, "
+            "and search_players for any player you only have a name for."
+        ),
+        "input_schema": {
+            "type": "object",
+            "properties": {
+                "players_out": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Player IDs being given up, must already be on current_roster",
+                },
+                "players_in": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "Player IDs being received, must not already be on current_roster",
+                },
+                "current_roster": {
+                    "type": "array",
+                    "items": {"type": "integer"},
+                    "description": "The user's full current squad (player IDs) before the trade",
+                },
+                "league_size": {
+                    "type": "integer",
+                    "description": "Number of teams/managers in the draft league",
+                },
+                "max_per_club": {
+                    "type": "integer",
+                    "description": (
+                        "Max players allowed from one club per squad. Unlike Classic FPL, "
+                        "the Draft game enforces no per-club cap by default (confirmed live) "
+                        "-- pass 15 (effectively unconstrained) unless the user says their "
+                        "league imposes its own house-rule limit, in which case pass that "
+                        "number instead. Don't default to 3 here -- that's the Classic FPL "
+                        "rule, not Draft's."
+                    ),
+                },
+            },
+            "required": [
+                "players_out",
+                "players_in",
+                "current_roster",
+                "league_size",
+                "max_per_club",
+            ],
             "additionalProperties": False,
         },
         "strict": True,
@@ -458,7 +523,11 @@ def execute_tool(
             drafted_players = (
                 tool_input["drafted_players"] if "drafted_players" in tool_input else []
             )
-            max_per_club = tool_input["max_per_club"] if "max_per_club" in tool_input else 3
+            max_per_club = (
+                tool_input["max_per_club"]
+                if "max_per_club" in tool_input
+                else draft_constraints.DEFAULT_MAX_PER_CLUB
+            )
             max_per_club = _validate_int(max_per_club, "max_per_club", 1, 15)
             for field_name, value in [
                 ("current_roster", current_roster),
@@ -475,13 +544,18 @@ def execute_tool(
                 drafted_players=drafted_players,
                 max_per_club=max_per_club,
                 client=client,
+                draft_client=draft_client,
             )
             return {"recommendations": recommendations}
 
         if name == "get_classic_squad_recommendation":
             budget = tool_input["budget"] if "budget" in tool_input else classic_optimize.DEFAULT_BUDGET
             budget = _validate_number(budget, "budget", 1.0, 1000.0)
-            max_per_club = tool_input["max_per_club"] if "max_per_club" in tool_input else 3
+            max_per_club = (
+                tool_input["max_per_club"]
+                if "max_per_club" in tool_input
+                else classic_optimize.DEFAULT_MAX_PER_CLUB
+            )
             max_per_club = _validate_int(max_per_club, "max_per_club", 1, 15)
             must_include = tool_input["must_include"] if "must_include" in tool_input else []
             if not isinstance(must_include, list) or not all(
@@ -501,6 +575,30 @@ def execute_tool(
                 raise ToolValidationError("player_ids must be a list of integers")
             return classic_optimize.evaluate_squad(player_ids, client=client)
 
+        if name == "evaluate_trade":
+            league_size = _validate_int(tool_input["league_size"], "league_size", 2, 20)
+            max_per_club = (
+                tool_input["max_per_club"]
+                if "max_per_club" in tool_input
+                else draft_constraints.DEFAULT_MAX_PER_CLUB
+            )
+            max_per_club = _validate_int(max_per_club, "max_per_club", 1, 15)
+            for field_name in ("players_out", "players_in", "current_roster"):
+                value = tool_input[field_name]
+                if not isinstance(value, list) or not all(
+                    isinstance(x, int) and not isinstance(x, bool) for x in value
+                ):
+                    raise ToolValidationError(f"{field_name} must be a list of integers")
+            return draft_trade.evaluate_trade(
+                tool_input["players_out"],
+                tool_input["players_in"],
+                tool_input["current_roster"],
+                league_size,
+                max_per_club=max_per_club,
+                client=client,
+                draft_client=draft_client,
+            )
+
         raise ToolValidationError(f"Unknown tool: {name}")
 
     except ToolValidationError as exc:
@@ -512,8 +610,9 @@ def execute_tool(
     except KeyError as exc:
         return {"error": f"Missing required field: {exc}"}
     except ValueError as exc:
-        # get_draft_recommendation / simulate_draft raise clear ValueErrors
-        # for things schema validation can't catch (illegal roster
-        # composition, seed_position out of range for the given
-        # league_size, etc.) -- surface them as-is rather than crashing.
+        # get_draft_recommendation / simulate_draft / evaluate_trade raise
+        # clear ValueErrors for things schema validation can't catch
+        # (illegal roster composition, seed_position out of range for the
+        # given league_size, trading a player not on current_roster, etc.)
+        # -- surface them as-is rather than crashing.
         return {"error": str(exc)}

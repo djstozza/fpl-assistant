@@ -4,6 +4,10 @@ recommendation tool ARCHITECTURE.md section 5 specifies:
     get_draft_recommendation(seed_position, league_size, current_roster,
     drafted_players, max_per_club=3) -> ranked target list
 
+(max_per_club's default in that original spec line assumed Classic FPL's
+3-per-club rule applied to Draft too -- confirmed live it doesn't, see
+constraints.py's DEFAULT_MAX_PER_CLUB, which this module actually uses.)
+
 Covers both modes from ARCHITECTURE.md's "Two modes" section:
 - Pre-draft: current_roster and drafted_players empty -- one full
   simulation from round 1, producing a round-by-round target list.
@@ -29,10 +33,9 @@ from fpl_assistant.api.draft_client import DraftClient
 from fpl_assistant.draft.constraints import (
     DEFAULT_MAX_PER_CLUB,
     SQUAD_SIZE,
-    SQUAD_SLOTS,
-    club_counts,
     needed_positions,
-    position_counts,
+    resolve_roster,
+    validate_roster_legality,
 )
 from fpl_assistant.draft.simulate import (
     pick_number_for_round,
@@ -99,31 +102,6 @@ def _rank_targets_by_blended_score(candidates: list[dict]) -> list[dict]:
     return sorted(candidates, key=blended_score, reverse=True)
 
 
-def _resolve_roster(player_ids: list[int], pool_by_id: dict[int, dict]) -> list[dict]:
-    roster = []
-    for player_id in player_ids:
-        if player_id not in pool_by_id:
-            raise ValueError(f"current_roster contains unknown player_id: {player_id}")
-        roster.append(pool_by_id[player_id])
-    return roster
-
-
-def _validate_roster_legality(roster: list[dict], max_per_club: int) -> None:
-    if len(roster) > SQUAD_SIZE:
-        raise ValueError(f"current_roster has more than {SQUAD_SIZE} players ({len(roster)})")
-    counts = position_counts(roster)
-    for position, count in counts.items():
-        if count > SQUAD_SLOTS[position]:
-            raise ValueError(
-                f"current_roster has too many {position} players ({count} > {SQUAD_SLOTS[position]})"
-            )
-    for club, count in club_counts(roster).items():
-        if count > max_per_club:
-            raise ValueError(
-                f"current_roster has too many players from {club} ({count} > {max_per_club})"
-            )
-
-
 def get_draft_recommendation(
     seed_position: int,
     league_size: int,
@@ -180,8 +158,8 @@ def get_draft_recommendation(
     pool = get_valuations_with_vor(league_size, client=client, draft_client=draft_client)
     pool_by_id = {p["player_id"]: p for p in pool}
 
-    current_roster_players = _resolve_roster(current_roster, pool_by_id)
-    _validate_roster_legality(current_roster_players, max_per_club)
+    current_roster_players = resolve_roster(current_roster, pool_by_id)
+    validate_roster_legality(current_roster_players, max_per_club)
 
     drafted_player_ids = set(drafted_players or [])
     drafted_player_ids.update(p["player_id"] for p in current_roster_players)
