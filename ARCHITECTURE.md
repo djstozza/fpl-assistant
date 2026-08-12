@@ -8,6 +8,26 @@ An agentic chatbot for Fantasy Premier League: RAG-grounded strategy Q&A, live s
 - Portfolio project for transitioning from senior Rails/JS engineer to AI engineer
 - Personally useful: help manage a real FPL team and prep for a draft league
 
+## Status (as of 2026-08-12)
+
+This was written as a pre-build spec; the sections below are kept as the original plan and updated inline as of the date above, but check this summary first since some of that original plan (especially the v2/"not currently addressed" notes further down) is now stale, not current status.
+
+**Done:**
+- All 5 build-order steps (API tools, orchestrator, RAG, draft engine, eval harness)
+- Draft engine: valuation (incl. clean_sheets-derived GKP projection, debutant price fallback, backtested), VOR, snake-draft simulation (softmax pick weighting, goalkeeper-timing penalty), constraint filtering, `get_draft_recommendation`
+- Live draft-state polling (`get_draft_state`, section 4's Draft API notes wired up) -- `drafted_players`/`current_roster` no longer need to be typed in by hand during a live draft
+- Section 5b, Classic squad selection -- built in this pass, not deferred to v2 as originally planned (see note in that section)
+- `evaluate_squad` and `must_include`, `search_players` -- three additions beyond the original suggested signatures, built in response to real usage (see section 5b)
+- Eval harness with LLM-as-judge content-grounding check (`--judge` flag), dataset covering all tools
+- Backtesting module (`fpl_assistant/draft/backtest.py`), caching, promoted-club flagging, set-piece/availability data, departed-player filtering -- all "v1 additional considerations" below
+- RAG corpus: scoring rules, gameweek strategy, chip strategy, blanks/doubles -- all four files exist and are ingested (the "v2, not currently addressed" note on chip strategy further down is stale)
+
+**Not done** (still genuinely open, not stale claims):
+- Blank/double gameweek *modeling in the data tools* -- distinct from the RAG content above, which is done. `get_fixtures` doesn't detect or flag when an owned club has 0 or 2 fixtures in a gameweek; the caller has to notice from the raw per-gameweek list.
+- UI beyond the CLI
+- Live transfer/captain execution (needs FPL login)
+- Multi-provider support
+
 ## System overview
 
 ```
@@ -48,6 +68,8 @@ get_player_stats(player_id) -> form, xG/xA, minutes, price changes
 get_price_changes() -> recent/predicted price movements
 ```
 
+**Actually built** (superset of the above): `get_my_team`, `get_fixtures` (now also flags low-confidence fixtures for promoted clubs), `get_player_stats` (now also returns `availability_note` and `set_piece_duties`), `get_price_changes`, plus `search_players(query, limit)` -- name-to-ID lookup, added once every other tool taking a `player_id` turned out to have no way to resolve one from a name the user actually typed.
+
 **Auth notes (Classic FPL API, `fantasy.premierleague.com/api/`):**
 - No login required for most of what this project needs, given a known team ID (found in your FPL URL: `fantasy.premierleague.com/entry/<TEAM_ID>/event/30`):
   - `entry/{team_id}/` — general team info
@@ -67,6 +89,7 @@ get_price_changes() -> recent/predicted price movements
   - `league/{league_id}/element-status` — per-player status for the whole player pool: `status` (`"a"` = available) and `owner` (entry ID if drafted, `null` if not). This is the ground-truth source for `drafted_players` in the recommendation engine.
   - `draft/{league_id}/choices` — pick-by-pick feed (`choices` array; empty pre-draft), for live ordering of who picked what during an active draft, as opposed to the `element-status` snapshot.
   - **Design implication**: draft team tracking can be pure polling against `element-status`/`choices` on an interval during a live draft — no manual tracking fallback or auth flow needed.
+  - **Built**: `get_draft_state(league_id, my_entry_id)` wraps `league/{id}/details` + `league/{id}/element-status`, returning `drafted_players`/`my_roster` ready to feed into `get_draft_recommendation` below -- and reuses the classic API's already-cached `bootstrap-static` for player name/team/position enrichment rather than a second fetch, since Draft- and classic-API element/team IDs were confirmed identical for the same player. Doesn't resolve `seed_position`: not derivable from league details pre-draft, and `choices`' populated shape was never verified live (every league checked during development was still `draft_status: "pre"`) -- stayed a required human-supplied input rather than an unverified parse.
 
 ### 5. Draft recommendation engine
 New tool category, not a new subsystem — plugs into the orchestrator like the FPL API tools.
@@ -93,8 +116,9 @@ Suggested tool signature:
 get_draft_recommendation(seed_position, league_size, current_roster, drafted_players, max_per_club=3) -> ranked target list
 ```
 
-### 5b. Classic squad selection (v2)
-A second, distinct optimization mode alongside the draft engine — not a mode switch on the same algorithm, since the underlying problem is different.
+### 5b. Classic squad selection
+
+**Built** (originally planned as v2/deferred, see below -- ended up built in the same pass as the rest of v1 once the draft engine was solid). A second, distinct optimization mode alongside the draft engine — not a mode switch on the same algorithm, since the underlying problem is different.
 
 **Why it's different from draft:** Draft has no budget or prices — scarcity comes from other managers picking before you (solved via VOR + snake simulation). Classic FPL has a fixed budget and per-player prices — scarcity comes from money, not turn order. This is a **constrained optimization / knapsack-style problem**: maximize total projected points subject to:
 - Total cost ≤ £100m (configurable)
@@ -111,10 +135,16 @@ Suggested tool signature:
 get_classic_squad_recommendation(budget=100.0, max_per_club=3) -> optimal 15-man squad within budget
 ```
 
-**Why build it (v2, not v1):** draft mode is the immediate personal use case and the v1 priority. Classic mode is worth adding afterward because it demonstrates a genuinely different algorithmic skill (constrained optimization vs. simulation) on top of the same data/valuation layer — good breadth for a portfolio without duplicating work.
+**Actually built** (superset of the above): `get_classic_squad_recommendation(budget, max_per_club, must_include)` -- the objective maximizes the *starting XI's* projected points, not all 15 players' (an earlier version that maximized total-squad points bought two full-price goalkeepers, since it had no notion that bench points don't count in real Classic FPL -- this is what the "(Optionally) starting XI formation validity" note two paragraphs up turned out not to be optional for). `must_include` (player IDs) locks specific players into the squad without forcing them into the starting XI. Also returns `club_counts` and `default_max_per_club` precomputed -- both added after the eval harness's LLM-as-judge check caught the model miscounting/misstating them when left to work it out from the raw squad list.
+
+Two more tools round this out: `evaluate_squad(player_ids)` scores a *given* 15-man squad (e.g. the user's real team) rather than building one from scratch -- solved by direct enumeration over legal starting-XI splits, not another MILP, since the squad is already fixed. `search_players(query, limit)` resolves a name to the player_id these tools need (see section 4).
+
+**Why build it (originally planned as v2, not v1):** draft mode was the immediate personal use case and the v1 priority. Classic mode was expected to come afterward because it demonstrates a genuinely different algorithmic skill (constrained optimization vs. simulation) on top of the same data/valuation layer — good breadth for a portfolio without duplicating work. In practice it got pulled into the same build pass once the draft engine, RAG layer, and eval harness were solid, rather than deferred to a separate v2 phase.
 
 ### 6. Evaluation
 Log (question, tools called, retrieved context, final answer) for every interaction. Build a small test set of representative questions with expected/acceptable answers. Use this to check whether prompt or retrieval changes actually improve things — this is the most underrated skill for an AI engineering portfolio.
+
+**Built**: `fpl_assistant/eval/` -- interaction logging, a representative question dataset scored on tool-usage correctness (`expected_tools`/`forbidden_tools`), and an opt-in `--judge` flag adding an LLM-as-judge content-grounding check (a second real API call, a stricter model than the one under test, forced-tool-call verdict schema rather than free-text parsing). Concrete payoff, not theoretical: running it against the newer tools found three real grounding bugs (invented unsupported color, a reversed boolean, an inline-counting error) that unit tests couldn't have caught since the code was returning correct data -- the model was misdescribing it. Fixed by both a system-prompt grounding instruction and by moving two facts (`club_counts`, `default_max_per_club`) into the tool output instead of leaving the model to compute them.
 
 ## Suggested build order
 
@@ -134,24 +164,23 @@ Log (question, tools called, retrieved context, final answer) for every interact
 ## Additional considerations
 
 ### v1
-- **Explainability** — every recommendation (transfer, captain, draft pick) should come with a short "why" grounded in the actual data used, not just a bare answer. Ties into the eval story: you can check whether the reasoning is actually consistent with the data pulled, not just whether the final answer looks plausible.
-- **Backtesting the valuation model** — separate from the agent-level eval harness (see Evaluation above). Validate the points-projection formula against last season's actual results before trusting it for this season's draft/transfers. Concrete "did my model actually work" story for interviews.
-- **Caching / rate limits** — the FPL API isn't officially documented or rate-limit-published. Cache `bootstrap-static/` and fixture data locally rather than hitting the API on every tool call — better latency, and avoids hammering an undocumented public API.
-- **Promoted clubs** — teams newly up from the Championship have limited/no PL history as a *team* (distinct from the individual-player debutant problem above), which affects fixture-difficulty ratings and projections for all their players, not just one. Apply the same "flag as high-variance" treatment used for debutant players.
-- **Set-piece and role data** — penalty takers, corner/free-kick takers, and starting-XI certainty (a rotation risk isn't worth the same as a guaranteed starter). Matters a lot for projection accuracy; not captured by raw stats alone.
+- **Explainability** — every recommendation (transfer, captain, draft pick) should come with a short "why" grounded in the actual data used, not just a bare answer. Ties into the eval story: you can check whether the reasoning is actually consistent with the data pulled, not just whether the final answer looks plausible. **Built** — a system-prompt instruction, checked by the eval harness's `--judge` flag rather than just asserted (see section 6).
+- **Backtesting the valuation model** — separate from the agent-level eval harness (see Evaluation above). Validate the points-projection formula against last season's actual results before trusting it for this season's draft/transfers. Concrete "did my model actually work" story for interviews. **Built** — `fpl_assistant/draft/backtest.py`; also used to test several candidate signals (clean_sheets, xGI, FPL's newer defensive-contribution stats) before deciding whether to adopt any of them, not just to validate the one already in use.
+- **Caching / rate limits** — the FPL API isn't officially documented or rate-limit-published. Cache `bootstrap-static/` and fixture data locally rather than hitting the API on every tool call — better latency, and avoids hammering an undocumented public API. **Built** — `fpl_assistant/cache.py` (`FileCache`), used by the classic API client. The Draft API client deliberately does *not* cache: `element-status` changes every pick during a live draft, sometimes seconds apart, so a stale cached snapshot would be actively wrong, not just suboptimal.
+- **Promoted clubs** — teams newly up from the Championship have limited/no PL history as a *team* (distinct from the individual-player debutant problem above), which affects fixture-difficulty ratings and projections for all their players, not just one. Apply the same "flag as high-variance" treatment used for debutant players. **Built** — `get_fixtures` flags `low_confidence` fixtures for promoted clubs, inferred from what fraction of a club's current squad has real prior-season points (bootstrap-static has no explicit promotion/relegation field).
+- **Set-piece and role data** — penalty takers, corner/free-kick takers, and starting-XI certainty (a rotation risk isn't worth the same as a guaranteed starter). Matters a lot for projection accuracy; not captured by raw stats alone. **Built** — `availability_note` (injury/suspension/doubt, from `status`/`news`) and `set_piece_duties` (penalties/free-kicks/corners, from the `*_order` fields) on valuations and `get_player_stats`. Deliberately exposed as explainability fields, not baked into `projected_points` as a numeric discount — no backtested basis for how much a preseason knock should discount a full-season projection by. Finding this data also surfaced a real bug: players who'd definitively left their club (`status: "u"`) were still being valued as legitimate picks; now excluded from the pool entirely.
 
 ### v2
-- **Chip strategy** — when to use wildcard, bench boost, triple captain, free hit (Classic). A natural RAG-answerable strategy question, not currently addressed.
-- **Gameweek blanks/doubles** — postponed fixtures (cup collisions) mean some gameweeks have teams playing 0 or 2 games. Significantly affects transfer and captaincy advice; not currently modeled.
+- **Chip strategy** — when to use wildcard, bench boost, triple captain, free hit (Classic). A natural RAG-answerable strategy question. **Built** — `corpus/chip-strategy.md`, ingested and confirmed retrievable live. (This note originally said "not currently addressed" — it was wrong by the time of the "Status" section's date above; check the corpus directory directly rather than trusting this list before recommending it as future work again.)
+- **Gameweek blanks/doubles** — postponed fixtures (cup collisions) mean some gameweeks have teams playing 0 or 2 games. Significantly affects transfer and captaincy advice. **Partially built**: `corpus/blanks-doubles.md` exists and is ingested (RAG-answerable strategy questions about blanks/doubles work). **Not built**: detection/flagging in the data tools themselves — `get_fixtures` doesn't call out when an owned club has 0 or 2 fixtures in the requested window, the caller has to notice from the raw per-gameweek fixture list. These are genuinely separate gaps; don't let the corpus file's existence read as this one being done too.
 
 ## Future extensions (not v1)
-- **Classic squad selection** — budget-constrained squad optimization (see section 5b above) alongside the draft engine. Different algorithmic approach (integer/linear programming vs. draft simulation), reuses the shared valuation layer.
-- **Multi-provider support** — deprioritized for v1. Building a clean provider-agnostic layer (so a ChatGPT user could use this too) is a legitimate but separate skill from RAG/agents/eval, which is the core portfolio focus here. Revisit as a v2 experiment specifically for the evaluation story — e.g. comparing how different models handle the draft-recommendation reasoning or RAG-grounded answers — rather than as a day-one requirement.
-- **UI beyond CLI** — see UI section below; sequence as CLI → Slack bot / minimal web chat → dashboard, only once the backend is solid.
-- **Live transfer/captain execution** — requires FPL login/auth (see Auth notes above); v1 stays read-only/recommendation-only.
+- **Multi-provider support** — deprioritized for v1. Building a clean provider-agnostic layer (so a ChatGPT user could use this too) is a legitimate but separate skill from RAG/agents/eval, which is the core portfolio focus here. Revisit as a v2 experiment specifically for the evaluation story — e.g. comparing how different models handle the draft-recommendation reasoning or RAG-grounded answers — rather than as a day-one requirement. Still not built.
+- **UI beyond CLI** — see UI section below; sequence as CLI → Slack bot / minimal web chat → dashboard, only once the backend is solid (it now is). Still not built.
+- **Live transfer/captain execution** — requires FPL login/auth (see Auth notes above); stays read-only/recommendation-only. Still not built.
 
 ## UI
-- **v1**: CLI or REPL loop — keeps focus on the orchestrator/RAG/agent logic rather than frontend work.
+- **v1**: CLI or REPL loop — keeps focus on the orchestrator/RAG/agent logic rather than frontend work. **Built** — `fpl_assistant/cli.py` (`fpl-assistant` command).
 - **v2**: simple web chat interface (single-page React or plain HTML/JS) once the backend `/chat` endpoint exists — a day or so of work. Consider showing "tools called" per response as a lightweight observability/demo touch.
 - **Alternative to custom web UI**: build it as a Slack bot instead. Free chat interface, and it's a common real-world pattern for internal AI tools — arguably better portfolio signal than a custom frontend.
 - **v3 (optional)**: a small dashboard — chat panel plus persistent squad/fixtures/draft-board views. Only worth it once the core agent/RAG logic is solid; a polished UI on top of a weak backend undercuts the point of the project.
