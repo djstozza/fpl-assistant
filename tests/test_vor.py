@@ -124,7 +124,8 @@ def test_compute_vor_rejects_non_positive_league_size():
 def test_get_valuations_with_vor_composes_valuation_and_vor(monkeypatch):
     fake_valuations = [val(1, "A", "GKP", 10), val(2, "B", "GKP", 5)]
     monkeypatch.setattr(
-        "fpl_assistant.draft.vor.get_player_valuations", lambda client=None: fake_valuations
+        "fpl_assistant.draft.vor.get_player_valuations",
+        lambda client=None, draft_client=None: fake_valuations,
     )
 
     result = get_valuations_with_vor(league_size=1, client=MagicMock())

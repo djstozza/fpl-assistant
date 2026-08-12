@@ -39,6 +39,15 @@ class DraftClient:
             )
         return response.json()
 
+    def get_bootstrap_static(self) -> dict:
+        """Draft-specific player data -- notably `draft_rank`, FPL's own
+        staff-curated overall pre-draft ranking (distinct from the classic
+        API's bootstrap-static, which has no such field). Not player-
+        specific/league-specific, so safe to call once per draft session
+        rather than per-league.
+        """
+        return self._get("bootstrap-static")
+
     def get_league_details(self, league_id: int) -> dict:
         """League metadata (name, draft_status, draft_dt) and league_entries
         (manager names mapped to entry IDs).

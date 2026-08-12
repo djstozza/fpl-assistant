@@ -81,6 +81,7 @@ claim the same confidence in it.
 import statistics
 
 from fpl_assistant.api.client import FPLClient
+from fpl_assistant.api.draft_client import DraftClient
 from fpl_assistant.api.tools import POSITIONS, _availability_note, _set_piece_duties
 
 # Positions where prior clean_sheets is a validated better predictor of
@@ -151,7 +152,9 @@ def _fit_linear(xy_pairs: list[tuple[float, float]]) -> tuple[float, float]:
     return slope, intercept
 
 
-def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
+def get_player_valuations(
+    client: FPLClient | None = None, draft_client: DraftClient | None = None
+) -> list[dict]:
     """One valuation entry per player, ranked by projected_points descending.
     Players who have definitively left their listed club (see
     DEPARTED_STATUS) are excluded entirely, not just flagged.
@@ -165,11 +168,24 @@ def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
     suspension/doubt, None if fully available -- see _availability_note),
     set_piece_duties (see _set_piece_duties), price_value_note (see
     DISRUPTED_SEASON_MINUTES_THRESHOLD/PRICE_VALUE_GAP_SIGMA -- None unless
-    flagged).
+    flagged), draft_rank (FPL's own staff-curated overall pre-draft ranking,
+    from the Draft API -- None unless `draft_client` is explicitly passed).
+
+    `draft_client` is opt-in, not constructed automatically like `client`:
+    fetching it is a second network call this function didn't previously
+    make, and every existing caller/test that doesn't pass one should see
+    zero behavior change (draft_rank just stays None for everyone) rather
+    than a surprise network dependency. See draft/recommend.py for where
+    it's actually used to re-rank recommendations.
     """
     client = client or FPLClient()
     bootstrap = client.get_bootstrap_static()
     teams_by_id = {team["id"]: team for team in bootstrap["teams"]}
+
+    draft_ranks: dict[int, int] = {}
+    if draft_client is not None:
+        draft_bootstrap = draft_client.get_bootstrap_static()
+        draft_ranks = {e["id"]: e["draft_rank"] for e in draft_bootstrap["elements"]}
 
     pre_season = not _season_has_started(bootstrap)
 
@@ -196,6 +212,7 @@ def get_player_valuations(client: FPLClient | None = None) -> list[dict]:
                 "availability_note": _availability_note(element),
                 "set_piece_duties": _set_piece_duties(element),
                 "price_value_note": None,
+                "draft_rank": draft_ranks.get(element["id"]),
             }
         )
 

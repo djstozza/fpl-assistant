@@ -3,10 +3,14 @@ from unittest.mock import MagicMock
 import pytest
 
 from fpl_assistant.draft.constraints import SQUAD_SLOTS
-from fpl_assistant.draft.recommend import get_draft_recommendation
+from fpl_assistant.draft.recommend import (
+    DRAFT_RANK_BLEND_WEIGHT,
+    _rank_targets_by_blended_score,
+    get_draft_recommendation,
+)
 
 
-def player(player_id, name, position, team, vor):
+def player(player_id, name, position, team, vor, draft_rank=None):
     return {
         "player_id": player_id,
         "name": name,
@@ -17,6 +21,7 @@ def player(player_id, name, position, team, vor):
         "projected_points": vor,
         "high_variance": False,
         "vor": vor,
+        "draft_rank": draft_rank,
     }
 
 
@@ -40,7 +45,13 @@ def build_pool(league_size: int) -> list[dict]:
 def patch_pool(monkeypatch, pool):
     monkeypatch.setattr(
         "fpl_assistant.draft.recommend.get_valuations_with_vor",
-        lambda league_size, client=None: pool,
+        lambda league_size, client=None, draft_client=None: pool,
+    )
+    # get_draft_recommendation constructs a real DraftClient by default
+    # (see module docstring) -- avoid that network dependency in tests
+    # that don't care about draft_rank blending specifically.
+    monkeypatch.setattr(
+        "fpl_assistant.draft.recommend.DraftClient", lambda: MagicMock()
     )
 
 
@@ -245,3 +256,70 @@ def test_rejects_current_roster_larger_than_squad_size(monkeypatch):
         get_draft_recommendation(
             seed_position=1, league_size=1, current_roster=too_many_ids, client=MagicMock()
         )
+
+
+def test_rank_targets_by_blended_score_surfaces_hidden_gem_to_top():
+    # C has only the 3rd-best VOR in this set but the single best
+    # draft_rank -- models a real case this session found (Isak: VOR-
+    # ranked ~185th overall after an injury-hit season, FPL's own
+    # draft_rank 5th). A pure-VOR ranking would put A first; the blend
+    # should surface C instead.
+    candidates = [
+        player(1, "A", "MID", "ClubA", vor=100, draft_rank=100),
+        player(2, "B", "MID", "ClubB", vor=90, draft_rank=90),
+        player(3, "C", "MID", "ClubC", vor=80, draft_rank=1),
+        player(4, "D", "MID", "ClubD", vor=70, draft_rank=80),
+        player(5, "E", "MID", "ClubE", vor=60, draft_rank=70),
+    ]
+
+    result = _rank_targets_by_blended_score(candidates)
+
+    assert result[0]["name"] == "C"
+
+
+def test_rank_targets_by_blended_score_falls_back_to_vor_order_when_no_draft_rank():
+    candidates = [
+        player(1, "A", "MID", "ClubA", vor=100),
+        player(2, "B", "MID", "ClubB", vor=90),
+        player(3, "C", "MID", "ClubC", vor=80),
+    ]
+
+    result = _rank_targets_by_blended_score(candidates)
+
+    assert [p["name"] for p in result] == ["A", "B", "C"]
+
+
+def test_rank_targets_by_blended_score_handles_single_candidate():
+    candidates = [player(1, "A", "MID", "ClubA", vor=100, draft_rank=1)]
+
+    assert _rank_targets_by_blended_score(candidates) == candidates
+
+
+def test_get_draft_recommendation_targets_reflect_draft_rank_blend(monkeypatch):
+    # Same "hidden gem" shape as the unit test above, but through the real
+    # tool: a full legal 15-player pool (one team, league_size=1) where
+    # HiddenGem has only the 9th-best VOR but the pool's single best
+    # draft_rank. Without the blend, round 1's top target would be
+    # GKP_a (the highest raw VOR in the pool).
+    pool = [
+        player(1, "GKP_a", "GKP", "ClubGKPa", vor=15),
+        player(2, "GKP_b", "GKP", "ClubGKPb", vor=14),
+        player(3, "DEF_a", "DEF", "ClubDEFa", vor=13),
+        player(4, "DEF_b", "DEF", "ClubDEFb", vor=12),
+        player(5, "DEF_c", "DEF", "ClubDEFc", vor=11),
+        player(6, "DEF_d", "DEF", "ClubDEFd", vor=10),
+        player(7, "DEF_e", "DEF", "ClubDEFe", vor=9),
+        player(8, "MID_a", "MID", "ClubMIDa", vor=8),
+        player(9, "HiddenGem", "MID", "ClubMIDb", vor=7, draft_rank=1),
+        player(10, "MID_c", "MID", "ClubMIDc", vor=6),
+        player(11, "MID_d", "MID", "ClubMIDd", vor=5),
+        player(12, "MID_e", "MID", "ClubMIDe", vor=4),
+        player(13, "FWD_a", "FWD", "ClubFWDa", vor=3),
+        player(14, "FWD_b", "FWD", "ClubFWDb", vor=2),
+        player(15, "FWD_c", "FWD", "ClubFWDc", vor=1),
+    ]
+    patch_pool(monkeypatch, pool)
+
+    result = get_draft_recommendation(seed_position=1, league_size=1, client=MagicMock())
+
+    assert result[0]["targets"][0]["name"] == "HiddenGem"

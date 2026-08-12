@@ -25,6 +25,7 @@ this needs to get more precise.
 import random
 
 from fpl_assistant.api.client import FPLClient
+from fpl_assistant.api.draft_client import DraftClient
 from fpl_assistant.draft.constraints import (
     DEFAULT_MAX_PER_CLUB,
     SQUAD_SIZE,
@@ -41,6 +42,61 @@ from fpl_assistant.draft.simulate import (
 from fpl_assistant.draft.vor import get_valuations_with_vor
 
 DEFAULT_TARGETS_PER_ROUND = 3
+
+# How much weight draft_rank (FPL's own staff-curated overall pre-draft
+# ranking) gets against our own VOR when ordering targets, as a straight
+# 50/50 blend of each candidate's percentile on both scales. Verified
+# live the two signals mostly agree (most players land within a few
+# spots of each other on both), but diverge sharply for a specific,
+# real pattern our points-only VOR structurally can't see: players
+# coming off an injury-disrupted season (Saka, Palmer, Isak, Havertz --
+# all confirmed real 2025/26 cases) and big transfers/role upgrades
+# (Wirtz, Mbeumo, Doku). A straight 50/50 average, not a small nudge,
+# because the divergent cases are exactly the ones worth surfacing
+# higher, not smoothing over.
+DRAFT_RANK_BLEND_WEIGHT = 0.5
+
+
+def _rank_targets_by_blended_score(candidates: list[dict]) -> list[dict]:
+    """Re-orders `candidates` (already VOR-sorted on input) by a blend of
+    VOR-percentile and draft_rank-percentile within just this candidate
+    set, not global VOR/draft_rank -- keeps both signals on the same 0-1
+    scale regardless of how many candidates are being compared, avoiding
+    any unit/scale mismatch between VOR (points) and draft_rank (an
+    integer 1-600ish).
+
+    A candidate with no draft_rank (draft_client wasn't passed, or FPL
+    hasn't assigned one) gets the worst draft_rank percentile (0) rather
+    than crashing or being dropped -- degrades to trusting VOR alone for
+    that one player, not a hard failure.
+    """
+    n = len(candidates)
+    if n <= 1:
+        return list(candidates)
+
+    # Input is already VOR-descending (see players_available_before_pick),
+    # so position in the list directly gives the VOR percentile.
+    vor_percentile = {
+        p["player_id"]: 1 - (i / (n - 1)) for i, p in enumerate(candidates)
+    }
+
+    by_draft_rank = sorted(
+        candidates,
+        key=lambda p: p["draft_rank"] if p.get("draft_rank") is not None else float("inf"),
+    )
+    draft_rank_percentile = {}
+    for i, p in enumerate(by_draft_rank):
+        draft_rank_percentile[p["player_id"]] = (
+            0.0 if p.get("draft_rank") is None else 1 - (i / (n - 1))
+        )
+
+    def blended_score(p: dict) -> float:
+        return (
+            (1 - DRAFT_RANK_BLEND_WEIGHT) * vor_percentile[p["player_id"]]
+            + DRAFT_RANK_BLEND_WEIGHT * draft_rank_percentile[p["player_id"]]
+        )
+
+    return sorted(candidates, key=blended_score, reverse=True)
 
 
 def _resolve_roster(player_ids: list[int], pool_by_id: dict[int, dict]) -> list[dict]:
@@ -76,6 +132,7 @@ def get_draft_recommendation(
     max_per_club: int = DEFAULT_MAX_PER_CLUB,
     targets_per_round: int = DEFAULT_TARGETS_PER_ROUND,
     client: FPLClient | None = None,
+    draft_client: DraftClient | None = None,
     rng: random.Random | None = None,
 ) -> list[dict]:
     """Round-by-round draft targets for `seed_position`.
@@ -85,9 +142,17 @@ def get_draft_recommendation(
     drafted_players is everyone's picks so far including your own.
 
     Returns one entry per remaining round: {round, overall_pick, targets},
-    where targets is up to `targets_per_round` players (ranked by VOR)
-    among the positions your simulated roster still needs at that point,
-    predicted to still be available at that pick.
+    where targets is up to `targets_per_round` players among the
+    positions your simulated roster still needs at that point, predicted
+    to still be available at that pick -- ordered by a blend of our own
+    VOR and FPL's own staff-curated draft_rank (see
+    _rank_targets_by_blended_score/DRAFT_RANK_BLEND_WEIGHT), not VOR
+    alone. Constructs a real DraftClient by default (like `client`) rather
+    than requiring the caller to opt in -- verified live this matters, not
+    a nicety: our points-only VOR had Saka/Palmer/Isak ranked 34th/117th/
+    185th overall after real 2025/26 injury-hit seasons, while FPL's own
+    draft_rank (which factors in things a box score can't) had them at
+    3/4/5 -- exactly the gap this blend exists to close.
     """
     # Checked before seed_position: with league_size<=0, "seed_position
     # must be between 1 and 0" blames the wrong parameter -- league_size
@@ -111,7 +176,8 @@ def get_draft_recommendation(
     if len(current_roster) != len(set(current_roster)):
         raise ValueError("current_roster contains duplicate player_id")
 
-    pool = get_valuations_with_vor(league_size, client=client)
+    draft_client = draft_client or DraftClient()
+    pool = get_valuations_with_vor(league_size, client=client, draft_client=draft_client)
     pool_by_id = {p["player_id"]: p for p in pool}
 
     current_roster_players = _resolve_roster(current_roster, pool_by_id)
@@ -151,7 +217,8 @@ def get_draft_recommendation(
         available = players_available_before_pick(pool, trace, pick["overall_pick"])
         available = [p for p in available if p["player_id"] not in drafted_player_ids]
         wanted = needed_positions(roster_so_far)
-        targets = [p for p in available if p["position"] in wanted][:targets_per_round]
+        wanted_candidates = [p for p in available if p["position"] in wanted]
+        targets = _rank_targets_by_blended_score(wanted_candidates)[:targets_per_round]
         recommendations.append(
             {"round": pick["round"], "overall_pick": pick["overall_pick"], "targets": targets}
         )

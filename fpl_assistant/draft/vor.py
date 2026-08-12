@@ -16,6 +16,7 @@ player at that position is the natural replacement-level baseline.
 """
 
 from fpl_assistant.api.client import FPLClient
+from fpl_assistant.api.draft_client import DraftClient
 from fpl_assistant.draft.valuation import get_player_valuations
 
 SQUAD_SLOTS = {"GKP": 2, "DEF": 5, "MID": 5, "FWD": 3}
@@ -73,7 +74,9 @@ def compute_vor(valuations: list[dict], league_size: int) -> list[dict]:
     return result
 
 
-def get_valuations_with_vor(league_size: int, client: FPLClient | None = None) -> list[dict]:
+def get_valuations_with_vor(
+    league_size: int, client: FPLClient | None = None, draft_client: DraftClient | None = None
+) -> list[dict]:
     """Convenience wrapper: valuation + VOR in one call."""
-    valuations = get_player_valuations(client=client)
+    valuations = get_player_valuations(client=client, draft_client=draft_client)
     return compute_vor(valuations, league_size)
