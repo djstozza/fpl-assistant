@@ -100,5 +100,5 @@ tests/          pytest suite (mocked FPL/Draft API responses, no live calls)
 
 ## Notes
 
-- All FPL and Draft API access is public and unauthenticated — no login required for anything this project does. Live transfer/captain execution would require FPL login and is out of scope (read-only/recommendation-only by design).
-- The `.env` file (API keys, database URL) is gitignored and was never committed.
+- All read-only tools use public, unauthenticated FPL/Draft API access — no login required. Live transfer/captain execution needs FPL login (see `fpl_assistant/api/auth.py`) and is in progress, not yet complete — the token layer is built and verified, the actual write endpoints (lineup/captain/transfers) aren't yet.
+- The `.env` file (API keys, database URL) is gitignored and was never committed. Same for `.fpl_token_cache.json` (FPL auth's rotating refresh token, see `.env.example`).

@@ -18,6 +18,7 @@ fpl-assistant-ingest = "fpl_assistant.rag.ingest:main"
 fpl-assistant-eval = "fpl_assistant.eval.runner:main"
 fpl-assistant-backtest = "fpl_assistant.draft.backtest:main"
 fpl-assistant-web = "fpl_assistant.web.app:main"
+fpl-assistant-auth-check = "fpl_assistant.api.auth_check:main"
 
 [project.optional-dependencies]
 dev = [
