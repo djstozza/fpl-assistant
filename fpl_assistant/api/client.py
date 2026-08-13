@@ -1,13 +1,20 @@
 """Thin wrapper around the classic FPL API (fantasy.premierleague.com/api/).
 
-Covers only the public, no-auth endpoints needed for v1 (read-only squad
-viewing, fixture analysis, transfer suggestions). See ARCHITECTURE.md for
-the auth-required endpoints that are out of scope until the login-based
-stretch goal.
+Most of this is the public, no-auth surface (read-only squad viewing,
+fixture analysis, transfer suggestions). The write methods at the bottom
+(get_editable_team, set_lineup_and_captain) need an FPLAuthManager (see
+api/auth.py) -- the my-team/{id}/ endpoint they use is confirmed live
+against a real account (captured via browser DevTools, not guessed): GET
+returns the current pre-deadline editable squad state, POST with a full
+15-pick list ({element, position, is_captain, is_vice_captain} each)
+saves it. Distinct from get_entry_picks, which returns *locked* picks
+for a specific already-played gameweek -- my-team/ is the live,
+still-editable state before that gameweek's deadline.
 """
 
 import requests
 
+from fpl_assistant.api.auth import FPLAuthManager
 from fpl_assistant.cache import DEFAULT_CACHE_DIR, FileCache
 
 BASE_URL = "https://fantasy.premierleague.com/api"
@@ -29,9 +36,20 @@ class FPLAPIError(RuntimeError):
 
 
 class FPLClient:
-    def __init__(self, cache: FileCache | None = None, session: requests.Session | None = None):
+    def __init__(
+        self,
+        cache: FileCache | None = None,
+        session: requests.Session | None = None,
+        auth: FPLAuthManager | None = None,
+    ):
         self.cache = cache or FileCache(DEFAULT_CACHE_DIR)
         self.session = session or requests.Session()
+        # Opt-in, not constructed automatically like FPLAuthManager's own
+        # dependencies -- every existing caller/test that doesn't pass one
+        # sees zero behavior change (write methods just aren't callable)
+        # rather than a surprise auth/network dependency for a client
+        # that's otherwise fully public/read-only.
+        self.auth = auth
 
     def _get(self, path: str) -> dict:
         url = f"{BASE_URL}/{path}"
@@ -42,6 +60,54 @@ class FPLClient:
         if response.status_code != 200:
             raise FPLAPIError(
                 f"GET {url} failed: {response.status_code} {response.text[:200]}",
+                status_code=response.status_code,
+            )
+        return response.json()
+
+    def _authed_get(self, path: str) -> dict:
+        if self.auth is None:
+            raise FPLAPIError(f"GET {path} requires auth, but no FPLAuthManager was given")
+        url = f"{BASE_URL}/{path}"
+        headers = {**self.auth.auth_headers(), "X-API-Language": "en"}
+        try:
+            response = self.session.get(url, headers=headers, timeout=10)
+        except requests.exceptions.RequestException as exc:
+            raise FPLAPIError(f"GET {url} failed: {exc}") from exc
+        if response.status_code != 200:
+            raise FPLAPIError(
+                f"GET {url} failed: {response.status_code} {response.text[:200]}",
+                status_code=response.status_code,
+            )
+        return response.json()
+
+    def _authed_post(self, path: str, body: dict) -> dict:
+        if self.auth is None:
+            raise FPLAPIError(f"POST {path} requires auth, but no FPLAuthManager was given")
+        url = f"{BASE_URL}/{path}"
+        # Header set matches a real captured browser request exactly
+        # (see module docstring) -- x-csrftoken sent as an empty string
+        # there too, not omitted; deviating from a confirmed-working real
+        # request adds risk for no known benefit.
+        headers = {
+            **self.auth.auth_headers(),
+            "X-API-Language": "en",
+            "Content-Type": "application/json",
+            "x-csrftoken": "",
+        }
+        try:
+            response = self.session.post(url, json=body, headers=headers, timeout=10)
+        except requests.exceptions.RequestException as exc:
+            raise FPLAPIError(f"POST {url} failed: {exc}") from exc
+        # Confirmed live against a real account that a successful save can
+        # come back as either 200 or 202 -- a genuine, captured-request
+        # discrepancy (a real captured browser write returned 200; a
+        # script-driven one returned 202 with the same saved-squad body),
+        # not something this project could explain from the response
+        # alone. Treat both as success rather than assume one is "the"
+        # correct code and reject the other.
+        if response.status_code not in (200, 202):
+            raise FPLAPIError(
+                f"POST {url} failed: {response.status_code} {response.text[:200]}",
                 status_code=response.status_code,
             )
         return response.json()
@@ -81,3 +147,51 @@ class FPLClient:
     def get_entry_transfers(self, team_id: int) -> list[dict]:
         """Full transfer history for the entry."""
         return self._get(f"entry/{team_id}/transfers/")
+
+    # -- authenticated write actions (needs `auth`) --------------------
+
+    def get_editable_team(self, team_id: int) -> dict:
+        """The live, still-editable squad state for `team_id` -- picks,
+        chip status, transfer state, whatever FPL currently returns from
+        my-team/{id}/. Requires `auth`. Distinct from get_entry_picks,
+        which is locked history for an already-played gameweek.
+
+        Returned as-is, not normalized/reshaped: unlike this client's
+        read methods, the exact response shape here hasn't been fully
+        mapped out yet (only the write side was captured live so far) --
+        reshaping it now risks baking in an assumption about fields that
+        turns out wrong. Callers needing something specific out of it
+        (e.g. the current `picks` list, to build a set_lineup_and_captain
+        payload) should read `result["picks"]` directly for now.
+        """
+        return self._authed_get(f"my-team/{team_id}/")
+
+    def set_lineup_and_captain(
+        self, team_id: int, picks: list[dict], chip: str | None = None
+    ) -> dict:
+        """Saves a full lineup/captain state for `team_id`. Requires `auth`.
+
+        `picks` must be the *complete* 15-player list, each entry
+        {"element": player_id, "position": 1-15, "is_captain": bool,
+        "is_vice_captain": bool} -- confirmed live (captured via browser
+        DevTools against a real account) that FPL's my-team/{id}/ POST
+        takes the whole squad at once, not a single-player delta. Get the
+        current list from get_editable_team(team_id)["picks"] and mutate
+        it (e.g. flip is_captain) rather than constructing one from
+        scratch, so untouched fields/ordering stay exactly as FPL had
+        them -- but strip each entry down to just those 4 keys first:
+        get_editable_team's picks carry extra read-only fields
+        (multiplier, element_type, selling_price, purchase_price) that
+        aren't part of the write shape a real captured request sent, and
+        this hasn't been tested with them left in. `chip` is the chip
+        code to play this gameweek (e.g. "wildcard", "3xc"), or None to
+        play none -- confirmed live that None serializes correctly as
+        JSON null, matching what a real no-chip save sends.
+
+        A successful save has been observed returning both 200 and 202
+        (both treated as success here, see _authed_post) -- confirmed
+        live, twice, with a true no-op payload (current captain/
+        vice-captain/chip state echoed back unchanged) verified by
+        re-reading get_editable_team afterward and seeing the same state.
+        """
+        return self._authed_post(f"my-team/{team_id}/", {"chip": chip, "picks": picks})
