@@ -165,3 +165,119 @@ def test_set_lineup_and_captain_raises_draftapierror_on_rejection(authed_client)
         authed_client.set_lineup_and_captain(154730, picks=[])
 
     assert exc_info.value.status_code == 400
+
+
+def test_submit_waiver_claims_raises_without_auth(client):
+    with pytest.raises(DraftAPIError, match="requires auth"):
+        client.submit_waiver_claims(154730, claims=[])
+
+
+@responses.activate
+def test_submit_waiver_claims_sends_bare_array_body(authed_client):
+    # Regression: the real captured request body was a top-level JSON
+    # array, not an object wrapping one (unlike my-team's {"picks": [...]}).
+    responses.add(
+        responses.POST, f"{BASE_URL}/draft/entry/154730/waivers", json=[], status=201
+    )
+    claims = [
+        {"element_in": 335, "element_out": 238, "priority": 1},
+        {"element_in": 94, "element_out": 238, "priority": 2},
+    ]
+
+    authed_client.submit_waiver_claims(154730, claims=claims)
+
+    sent_body = json.loads(responses.calls[0].request.body)
+    assert sent_body == claims
+
+
+@responses.activate
+def test_submit_waiver_claims_treats_201_as_success(authed_client):
+    responses.add(
+        responses.POST, f"{BASE_URL}/draft/entry/154730/waivers", json=[{"id": 1}], status=201
+    )
+
+    result = authed_client.submit_waiver_claims(154730, claims=[])
+
+    assert result == [{"id": 1}]
+
+
+@responses.activate
+def test_submit_waiver_claims_rejects_200_unlike_my_team(authed_client):
+    # Regression: waivers/ and my-team/ have different success-status
+    # contracts (201 vs 200/202) -- confirmed live, not assumed uniform.
+    # A 200 here would be unexpected enough to be worth surfacing as an
+    # error rather than silently accepted.
+    responses.add(
+        responses.POST, f"{BASE_URL}/draft/entry/154730/waivers", json=[], status=200
+    )
+
+    with pytest.raises(DraftAPIError):
+        authed_client.submit_waiver_claims(154730, claims=[])
+
+
+@responses.activate
+def test_submit_waiver_claims_raises_draftapierror_on_rejection(authed_client):
+    responses.add(
+        responses.POST,
+        f"{BASE_URL}/draft/entry/154730/waivers",
+        json={"detail": "Bad request"},
+        status=400,
+    )
+
+    with pytest.raises(DraftAPIError) as exc_info:
+        authed_client.submit_waiver_claims(154730, claims=[])
+
+    assert exc_info.value.status_code == 400
+
+
+@responses.activate
+def test_submit_waiver_claims_returns_created_claim_objects(authed_client):
+    # Confirmed live: the response is a richer list of created claim
+    # objects (id, added, entry, event, kind, result), not just an echo
+    # of the input.
+    responses.add(
+        responses.POST,
+        f"{BASE_URL}/draft/entry/154730/waivers",
+        json=[
+            {
+                "added": "2026-08-14T03:03:55.248010Z",
+                "element_in": 335,
+                "element_out": 238,
+                "entry": 154730,
+                "event": 1,
+                "id": 73134,
+                "index": None,
+                "kind": "w",
+                "priority": 1,
+                "result": "p",
+            }
+        ],
+        status=201,
+    )
+
+    result = authed_client.submit_waiver_claims(
+        154730, claims=[{"element_in": 335, "element_out": 238, "priority": 1}]
+    )
+
+    assert result[0]["id"] == 73134
+    assert result[0]["kind"] == "w"
+    assert result[0]["result"] == "p"
+
+
+@responses.activate
+def test_submit_waiver_claims_priority_must_be_scoped_to_this_call_regression(authed_client):
+    # Regression: found live that priority is scoped to the claims list
+    # in *this* call, not a global position across the whole existing
+    # pending queue -- a single-entry submission with priority=2 was
+    # rejected by the real API with exactly this message.
+    responses.add(
+        responses.POST,
+        f"{BASE_URL}/draft/entry/154730/waivers",
+        json={"non_field_errors": ["Priorities must be from 1 to 1"]},
+        status=400,
+    )
+
+    with pytest.raises(DraftAPIError, match="Priorities must be from 1 to 1"):
+        authed_client.submit_waiver_claims(
+            154730, claims=[{"element_in": 94, "element_out": 238, "priority": 2}]
+        )

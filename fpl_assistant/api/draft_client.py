@@ -71,7 +71,16 @@ class DraftClient:
             )
         return response.json()
 
-    def _authed_post(self, path: str, body: dict) -> dict:
+    def _authed_post(
+        self, path: str, body: dict | list, expected_statuses: tuple[int, ...] = (200, 202)
+    ) -> dict:
+        """`expected_statuses` varies by endpoint, confirmed live rather
+        than assumed uniform: my-team/ (an immediate save) accepts 200 or
+        202 (see api/client.py's _authed_post for why both), while
+        waivers/ (creating a pending, async-processed claim) returns 201
+        Created -- a real, different-but-still-successful status, not an
+        error to reject.
+        """
         if self.auth is None:
             raise DraftAPIError(f"POST {path} requires auth, but no FPLAuthManager was given")
         url = f"{BASE_URL}/{path}"
@@ -85,10 +94,7 @@ class DraftClient:
             response = self.session.post(url, json=body, headers=headers, timeout=10)
         except requests.exceptions.RequestException as exc:
             raise DraftAPIError(f"POST {url} failed: {exc}") from exc
-        # See api/client.py's _authed_post for why both 200 and 202 are
-        # accepted -- confirmed live on Classic's equivalent endpoint that
-        # a genuinely successful save can come back as either.
-        if response.status_code not in (200, 202):
+        if response.status_code not in expected_statuses:
             raise DraftAPIError(
                 f"POST {url} failed: {response.status_code} {response.text[:200]}",
                 status_code=response.status_code,
@@ -167,3 +173,48 @@ class DraftClient:
         the write shape, just without scoring effect in that case.
         """
         return self._authed_post(f"entry/{entry_id}/my-team", {"picks": picks})
+
+    def submit_waiver_claims(self, entry_id: int, claims: list[dict]) -> list[dict]:
+        """Submits a prioritized list of waiver claims for `entry_id`.
+        Requires `auth`.
+
+        `claims` is a list of {"element_in": player_id, "element_out":
+        player_id, "priority": int} -- confirmed live (captured via
+        browser DevTools against a real Draft league) that the request
+        body is a bare JSON *array*, not an object wrapping one (unlike
+        get/set_lineup_and_captain above). Multiple entries can share the
+        same element_out with different element_in/priority -- that's a
+        fallback-ranked list for one drop ("try player A first, if
+        unavailable try player B"), not simultaneous independent claims.
+        POST is to draft/entry/{id}/waivers -- note the extra "draft/"
+        path segment, different from the plain entry/{id}/my-team lineup
+        URL. There's no GET on this same path to read current pending
+        claims -- confirmed live it returns 405; the app UI is the only
+        way to see/manage the current queue.
+
+        `priority` is scoped to *this call's own claims list*, not a
+        global position across your whole existing pending queue --
+        confirmed live: submitting a single new claim with priority=2
+        was rejected ("Priorities must be from 1 to 1"), i.e. it must be
+        1..len(claims) for whatever's in this specific request. Separately
+        confirmed live that repeated calls accumulate rather than replace
+        each other -- multiple submissions over time all end up as
+        distinct pending entries in the real queue (verified by
+        inspecting the app's own waiver-claims screen, since there's no
+        API read for it) -- so calling this multiple times for the same
+        drop can produce duplicate/redundant entries a caller needs to
+        manage explicitly (e.g. via the app's cancel action), not
+        something this method reconciles for you.
+
+        Returns 201 Created on success, not 200/202 like the lineup
+        save -- confirmed live, and it makes sense structurally: this
+        creates new *pending* waiver-claim resources for later async/
+        batch processing (FPL's own league settings expose
+        waivers_before_deadline_hours etc.), not an instant roster swap.
+        The response body is a list of the created claim objects, richer
+        than just an echo of the input -- confirmed live it includes
+        `id`, `added` (timestamp), `entry`, `event`, `kind` ("w"), and
+        `result` ("p" for pending) alongside element_in/element_out/
+        priority.
+        """
+        return self._authed_post(f"draft/entry/{entry_id}/waivers", claims, expected_statuses=(201,))
