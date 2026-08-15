@@ -16,10 +16,21 @@ for the same reason.
 
 Deliberately doesn't call the classic-game FPLClient.get_bootstrap_static()
 for player names/positions via a second Draft-API bootstrap-static fetch:
-verified live that Draft and classic API element IDs and team IDs are
-identical for the same player (spot-checked Tarkowski, id 229, matches on
-both), so the already-cached classic bootstrap-static is reused instead of
-a redundant fetch.
+uses the already-cached classic bootstrap-static instead.
+
+CORRECTION (was: "verified live that Draft and classic API element IDs
+... are identical for the same player, spot-checked Tarkowski, id 229"):
+that claim is false in general -- confirmed live (2026-08, league 36593)
+a real batch of ~27 recently-transferred players had DIVERGED ids
+between the two APIs (e.g. id 580 was a DEF in Draft's data but a
+different real person, a MID, in Classic's). Tarkowski's id happening to
+match was not evidence of a guarantee. This module's my_roster is built
+by resolving choices' (Draft-sourced) element ids against
+elements_by_id (Classic-sourced) exactly like the bug that was found and
+fixed in draft/valuation.py's get_player_valuations (see that module's
+docstring and ARCHITECTURE.md) -- meaning this module likely has the
+same live bug for any roster containing one of the affected players,
+just not yet fixed here. Flagged, not fixed, in this pass.
 
 Scope note: this resolves *drafted_players* and *current_roster* (from
 choices) fully -- everything get_draft_recommendation needs except

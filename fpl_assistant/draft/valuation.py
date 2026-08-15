@@ -196,17 +196,56 @@ def get_player_valuations(
     client = client or FPLClient()
     bootstrap = client.get_bootstrap_static()
     teams_by_id = {team["id"]: team for team in bootstrap["teams"]}
-
-    draft_ranks: dict[int, int] = {}
-    if draft_client is not None:
-        draft_bootstrap = draft_client.get_bootstrap_static()
-        draft_ranks = {e["id"]: e["draft_rank"] for e in draft_bootstrap["elements"]}
-
     pre_season = not _season_has_started(bootstrap)
 
+    if draft_client is None:
+        source_elements = bootstrap["elements"]
+        draft_ranks: dict[int, int] = {}
+        price_by_id = {e["id"]: e["now_cost"] for e in bootstrap["elements"]}
+    else:
+        # When a draft_client is given, this pool gets looked up by
+        # DRAFT-API-sourced element ids (every real caller -- trade.py,
+        # recommend.py, state.py -- resolves choices/my-team/waivers ids
+        # against it), so identity (id/name/position/team) must come from
+        # the Draft API's own bootstrap-static, not be assumed to match
+        # Classic's numbering for the same integer. Verified live
+        # (league 36593, 2026-08) this assumption breaks for real: a
+        # batch of ~27 recently-transferred players had DIVERGED ids
+        # between the two APIs (e.g. id 580 was Araujo in Draft's data
+        # but a different real person, Charles, in Classic's) -- exactly
+        # the kind of player (freshly transferred in) an active Draft
+        # roster is actually likely to contain, not an edge case.
+        #
+        # Draft's own bootstrap-static already carries everything else
+        # this function needs (status, news, total_points, minutes,
+        # clean_sheets, set-piece order fields, draft_rank) in the same
+        # shape Classic's does -- only `now_cost` (price) is Classic-only.
+        # That's cross-referenced by (first_name, second_name), not id,
+        # since a name match is far less likely to coincidentally collide
+        # than two independently-assigned sequential integers are to
+        # coincidentally diverge.
+        draft_bootstrap = draft_client.get_bootstrap_static()
+        source_elements = draft_bootstrap["elements"]
+        draft_ranks = {e["id"]: e["draft_rank"] for e in draft_bootstrap["elements"]}
+        classic_cost_by_name = {
+            (e["first_name"], e["second_name"]): e["now_cost"] for e in bootstrap["elements"]
+        }
+        price_by_id = {
+            e["id"]: classic_cost_by_name[(e["first_name"], e["second_name"])]
+            for e in draft_bootstrap["elements"]
+            if (e["first_name"], e["second_name"]) in classic_cost_by_name
+        }
+
     valuations = []
-    for element in bootstrap["elements"]:
+    for element in source_elements:
         if element["status"] == DEPARTED_STATUS:
+            continue
+        price_raw = price_by_id.get(element["id"])
+        if price_raw is None:
+            # No cross-referenced Classic price for this id (draft_client
+            # path only -- e.g. a genuinely new-to-the-game player Classic
+            # hasn't listed at all yet) -- can't value what can't be
+            # priced, so skip rather than guess.
             continue
         last_season_points = element["total_points"] if pre_season else None
         last_season_clean_sheets = element["clean_sheets"] if pre_season else None
@@ -218,7 +257,7 @@ def get_player_valuations(
                 "name": element["web_name"],
                 "team": teams_by_id[element["team"]]["name"],
                 "position": POSITIONS[element["element_type"]],
-                "price": element["now_cost"] / 10,
+                "price": price_raw / 10,
                 "last_season_points": last_season_points,
                 "last_season_clean_sheets": last_season_clean_sheets,
                 "last_season_minutes": last_season_minutes,
