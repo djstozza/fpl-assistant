@@ -101,6 +101,22 @@ class DraftClient:
             )
         return response.json()
 
+    def _authed_delete(self, path: str, expected_statuses: tuple[int, ...] = (200,)) -> dict:
+        if self.auth is None:
+            raise DraftAPIError(f"DELETE {path} requires auth, but no FPLAuthManager was given")
+        url = f"{BASE_URL}/{path}"
+        headers = {**self.auth.auth_headers(), "X-API-Language": "en"}
+        try:
+            response = self.session.delete(url, headers=headers, timeout=10)
+        except requests.exceptions.RequestException as exc:
+            raise DraftAPIError(f"DELETE {url} failed: {exc}") from exc
+        if response.status_code not in expected_statuses:
+            raise DraftAPIError(
+                f"DELETE {url} failed: {response.status_code} {response.text[:200]}",
+                status_code=response.status_code,
+            )
+        return response.json()
+
     def get_bootstrap_static(self) -> dict:
         """Draft-specific player data -- notably `draft_rank`, FPL's own
         staff-curated overall pre-draft ranking (distinct from the classic
@@ -218,3 +234,60 @@ class DraftClient:
         priority.
         """
         return self._authed_post(f"draft/entry/{entry_id}/waivers", claims, expected_statuses=(201,))
+
+    def propose_trade(
+        self, entry_id: int, receiver_entry_id: int, trades: list[dict]
+    ) -> list[dict]:
+        """Proposes a multi-player trade from `entry_id` to
+        `receiver_entry_id`. Requires `auth`.
+
+        `trades` is a list of {"element_in": player_id, "element_out":
+        player_id} -- confirmed live (captured via browser DevTools
+        against a real Draft league) that this is `element_in`/
+        `element_out` from the *proposer's* (`entry_id`'s) perspective in
+        every pair, not per-side -- i.e. for a 2-for-2 trade there are 2
+        entries here, not 4, each one leg of the swap. No `priority` field
+        here, unlike submit_waiver_claims -- a trade isn't a fallback-
+        ranked list, every leg happens together or the whole trade doesn't.
+
+        Body shape is genuinely different from every other write method in
+        this class: a JSON *object* ({"receiver": ..., "trades": [...]}),
+        not a bare array like waivers or set_lineup_and_captain's
+        {"picks": [...]}. POST is to draft/entry/{id}/trades/ -- note the
+        trailing slash, unlike my-team/waivers (neither of which has one)
+        -- confirmed live, not assumed consistent across this API's
+        endpoints.
+
+        Returns 201 Created, matching waivers -- makes sense the same way:
+        this creates a *pending* trade proposal for the receiver to
+        accept/reject/let expire (see league settings' trade_veto_hours
+        etc.), not an instant swap. The response body is a *list* of
+        every trade object between this entry_id/receiver_entry_id pair
+        (confirmed live: proposing a trade after a previous one between
+        the same two managers had been withdrawn returned both, the old
+        one with state "w" and the new one with state "o" for offered) --
+        not just the newly-created one, so a caller shouldn't assume the
+        last element or a length-1 list.
+        """
+        body = {"receiver": receiver_entry_id, "trades": trades}
+        return self._authed_post(f"draft/entry/{entry_id}/trades/", body, expected_statuses=(201,))
+
+    def withdraw_trade(self, entry_id: int, trade_id: int) -> list[dict]:
+        """Withdraws (cancels) a previously-proposed trade. Requires `auth`.
+
+        `trade_id` is the real trade id returned in propose_trade's
+        response (`result["id"]`). DELETE to
+        draft/entry/{entry_id}/trade/{trade_id}/withdraw -- note singular
+        "trade" here, unlike propose_trade's plural "trades/" -- confirmed
+        live via a real captured browser request, not assumed consistent
+        with the proposal endpoint's naming.
+
+        Confirmed live this returns 200 (not 204, despite being a DELETE
+        with no request body) with a real response body: a list
+        containing the now-withdrawn trade object, `state` flipped to
+        "w" (withdrawn) and `response_time` now set. That object's legs
+        are under a `tradeitem_set` key, not `trades` -- a different key
+        name from propose_trade's request body, confirmed live rather
+        than assumed to match.
+        """
+        return self._authed_delete(f"draft/entry/{entry_id}/trade/{trade_id}/withdraw")

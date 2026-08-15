@@ -281,3 +281,163 @@ def test_submit_waiver_claims_priority_must_be_scoped_to_this_call_regression(au
         authed_client.submit_waiver_claims(
             154730, claims=[{"element_in": 94, "element_out": 238, "priority": 2}]
         )
+
+
+def test_propose_trade_raises_without_auth(client):
+    with pytest.raises(DraftAPIError, match="requires auth"):
+        client.propose_trade(189379, receiver_entry_id=189968, trades=[])
+
+
+@responses.activate
+def test_propose_trade_sends_object_body_with_receiver_and_trades(authed_client):
+    # Regression: unlike waivers (bare array) and my-team (no chip key for
+    # Draft), this endpoint's body is an object wrapping both a receiver
+    # entry_id and a trades array -- confirmed live via a real captured
+    # request.
+    responses.add(
+        responses.POST, f"{BASE_URL}/draft/entry/189379/trades/", json={}, status=201
+    )
+    trades = [
+        {"element_in": 61, "element_out": 9},
+        {"element_in": 18, "element_out": 238},
+    ]
+
+    authed_client.propose_trade(189379, receiver_entry_id=189968, trades=trades)
+
+    sent_body = json.loads(responses.calls[0].request.body)
+    assert sent_body == {"receiver": 189968, "trades": trades}
+
+
+@responses.activate
+def test_propose_trade_url_has_trailing_slash_unlike_my_team_and_waivers(authed_client):
+    # Regression: confirmed live this endpoint has a trailing slash,
+    # unlike entry/{id}/my-team and draft/entry/{id}/waivers (neither of
+    # which do) -- must not be assumed consistent across this API.
+    responses.add(
+        responses.POST, f"{BASE_URL}/draft/entry/189379/trades/", json={}, status=201
+    )
+
+    authed_client.propose_trade(189379, receiver_entry_id=189968, trades=[])
+
+    assert responses.calls[0].request.url.startswith(
+        f"{BASE_URL}/draft/entry/189379/trades/"
+    )
+
+
+@responses.activate
+def test_propose_trade_treats_201_as_success(authed_client):
+    responses.add(
+        responses.POST,
+        f"{BASE_URL}/draft/entry/189379/trades/",
+        json=[{"id": 42, "state": "o"}],
+        status=201,
+    )
+
+    result = authed_client.propose_trade(189379, receiver_entry_id=189968, trades=[])
+
+    assert result == [{"id": 42, "state": "o"}]
+
+
+@responses.activate
+def test_propose_trade_response_includes_prior_trades_between_same_pair_regression(authed_client):
+    # Regression: confirmed live that the response is a list of *every*
+    # trade between this entry_id/receiver_entry_id pair, not just the
+    # newly-created one -- proposing a trade after a previous one had
+    # been withdrawn returned both (old with state "w", new with "o").
+    responses.add(
+        responses.POST,
+        f"{BASE_URL}/draft/entry/189379/trades/",
+        json=[
+            {"id": 22233, "state": "w"},
+            {"id": 22251, "state": "o"},
+        ],
+        status=201,
+    )
+
+    result = authed_client.propose_trade(189379, receiver_entry_id=189968, trades=[])
+
+    assert len(result) == 2
+    assert result[0]["state"] == "w"
+    assert result[1]["state"] == "o"
+
+
+@responses.activate
+def test_propose_trade_raises_draftapierror_on_rejection(authed_client):
+    responses.add(
+        responses.POST,
+        f"{BASE_URL}/draft/entry/189379/trades/",
+        json={"detail": "Bad request"},
+        status=400,
+    )
+
+    with pytest.raises(DraftAPIError) as exc_info:
+        authed_client.propose_trade(189379, receiver_entry_id=189968, trades=[])
+
+    assert exc_info.value.status_code == 400
+
+
+def test_withdraw_trade_raises_without_auth(client):
+    with pytest.raises(DraftAPIError, match="requires auth"):
+        client.withdraw_trade(189379, trade_id=22233)
+
+
+@responses.activate
+def test_withdraw_trade_builds_correct_url_singular_trade_not_plural(authed_client):
+    # Regression: propose_trade uses plural "trades/", withdraw uses
+    # singular "trade" (and no trailing slash) -- confirmed live, not
+    # assumed to match the proposal endpoint's naming.
+    responses.add(
+        responses.DELETE,
+        f"{BASE_URL}/draft/entry/189379/trade/22233/withdraw",
+        json=[{"id": 22233, "state": "w"}],
+        status=200,
+    )
+
+    result = authed_client.withdraw_trade(189379, trade_id=22233)
+
+    assert result == [{"id": 22233, "state": "w"}]
+
+
+@responses.activate
+def test_withdraw_trade_returns_updated_trade_with_withdrawn_state(authed_client):
+    # Confirmed live: response is a list containing the trade object with
+    # state flipped to "w" and response_time now set, legs under
+    # tradeitem_set (not "trades").
+    responses.add(
+        responses.DELETE,
+        f"{BASE_URL}/draft/entry/189379/trade/22233/withdraw",
+        json=[
+            {
+                "id": 22233,
+                "state": "w",
+                "offered_entry": 189379,
+                "received_entry": 189968,
+                "response_time": "2026-08-15T14:22:37.378963Z",
+                "tradeitem_set": [
+                    {"element_in": 61, "element_out": 9},
+                    {"element_in": 18, "element_out": 238},
+                ],
+            }
+        ],
+        status=200,
+    )
+
+    result = authed_client.withdraw_trade(189379, trade_id=22233)
+
+    assert result[0]["state"] == "w"
+    assert result[0]["tradeitem_set"][0]["element_in"] == 61
+
+
+@responses.activate
+def test_withdraw_trade_raises_draftapierror_on_rejection(authed_client):
+    responses.add(
+        responses.DELETE,
+        f"{BASE_URL}/draft/entry/189379/trade/22233/withdraw",
+        json={"detail": "Not found"},
+        status=404,
+    )
+
+    with pytest.raises(DraftAPIError) as exc_info:
+        authed_client.withdraw_trade(189379, trade_id=22233)
+
+    assert exc_info.value.status_code == 404
