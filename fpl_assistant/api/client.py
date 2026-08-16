@@ -195,3 +195,32 @@ class FPLClient:
         re-reading get_editable_team afterward and seeing the same state.
         """
         return self._authed_post(f"my-team/{team_id}/", {"chip": chip, "picks": picks})
+
+    def make_transfers(
+        self, entry_id: int, event: int, transfers: list[dict], chip: str | None = None
+    ) -> dict:
+        """Submits Classic FPL transfers for `entry_id` at gameweek
+        `event`. Requires `auth`.
+
+        `transfers` is a list of {"element_in": player_id, "element_out":
+        player_id, "purchase_price": int, "selling_price": int} --
+        confirmed live (captured via browser DevTools against a real
+        account) both prices must be supplied explicitly by the caller,
+        not computed server-side: Classic FPL's selling price can differ
+        from purchase price under real profit-taking rules when a
+        player's price has risen since you bought them, so get the real
+        current selling_price for whoever's being transferred out from
+        get_editable_team(entry_id)["picks"] -- don't assume it equals
+        their current now_cost. Prices are in the same *10 integer units
+        used everywhere else in this API (45 = £4.5m), not pre-divided
+        floats.
+
+        Unlike get_editable_team/set_lineup_and_captain, `entry_id` and
+        `event` go in the request *body*, not the URL -- POST is to a
+        plain `transfers/` path, no per-entry path segment at all. `chip`
+        is the chip code to play alongside this transfer (e.g.
+        "wildcard"), or None -- confirmed live None serializes as JSON
+        null, matching a real no-chip transfer.
+        """
+        body = {"chip": chip, "entry": entry_id, "event": event, "transfers": transfers}
+        return self._authed_post("transfers/", body)

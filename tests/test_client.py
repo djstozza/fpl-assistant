@@ -203,3 +203,58 @@ def test_set_lineup_and_captain_treats_202_as_success(authed_client):
     result = authed_client.set_lineup_and_captain(3781891, picks=[])
 
     assert result == {"picks": []}
+
+
+def test_make_transfers_raises_without_auth(client):
+    with pytest.raises(FPLAPIError, match="requires auth"):
+        client.make_transfers(3781891, event=1, transfers=[])
+
+
+@responses.activate
+def test_make_transfers_sends_entry_and_event_in_body_not_url(authed_client):
+    # Regression: unlike my-team/set_lineup_and_captain, entry_id and
+    # event go in the request body -- confirmed live via a real captured
+    # request -- not as URL path segments.
+    responses.add(responses.POST, f"{BASE_URL}/transfers/", json={}, status=200)
+    transfers = [
+        {"element_in": 528, "element_out": 272, "purchase_price": 45, "selling_price": 45}
+    ]
+
+    authed_client.make_transfers(3781891, event=1, transfers=transfers)
+
+    sent_body = json.loads(responses.calls[0].request.body)
+    assert sent_body == {"chip": None, "entry": 3781891, "event": 1, "transfers": transfers}
+
+
+@responses.activate
+def test_make_transfers_passes_chip_through(authed_client):
+    responses.add(responses.POST, f"{BASE_URL}/transfers/", json={}, status=200)
+
+    authed_client.make_transfers(3781891, event=1, transfers=[], chip="wildcard")
+
+    sent_body = json.loads(responses.calls[0].request.body)
+    assert sent_body["chip"] == "wildcard"
+
+
+@responses.activate
+def test_make_transfers_treats_202_as_success(authed_client):
+    responses.add(responses.POST, f"{BASE_URL}/transfers/", json={"id": 1}, status=202)
+
+    result = authed_client.make_transfers(3781891, event=1, transfers=[])
+
+    assert result == {"id": 1}
+
+
+@responses.activate
+def test_make_transfers_raises_fplapierror_on_rejection(authed_client):
+    responses.add(
+        responses.POST,
+        f"{BASE_URL}/transfers/",
+        json={"non_field_errors": ["Bank balance is not enough"]},
+        status=400,
+    )
+
+    with pytest.raises(FPLAPIError) as exc_info:
+        authed_client.make_transfers(3781891, event=1, transfers=[])
+
+    assert exc_info.value.status_code == 400
