@@ -82,6 +82,7 @@ import statistics
 
 from fpl_assistant.api.client import FPLClient
 from fpl_assistant.api.draft_client import DraftClient
+from fpl_assistant.api.identity import cross_reference_classic_field_by_code
 from fpl_assistant.api.tools import POSITIONS, _availability_note, _set_piece_duties
 
 # Positions where prior clean_sheets is a validated better predictor of
@@ -220,27 +221,15 @@ def get_player_valuations(
         # this function needs (status, news, total_points, minutes,
         # clean_sheets, set-piece order fields, draft_rank) in the same
         # shape Classic's does -- only `now_cost` (price) is Classic-only.
-        # That's cross-referenced by `code`, not id -- `code` is a stable
-        # Opta-linked player identifier both APIs carry, distinct from
-        # `id` (each API's own sequential index into its *current*
-        # elements list, which is exactly what silently reassigns when
-        # new players are added -- the root cause of the id divergence
-        # this whole cross-reference exists to work around). An earlier
-        # version of this cross-referenced by (first_name, second_name)
-        # instead -- also correct (verified live it matched all 21 real
-        # divergent cases at the time), but `code` is strictly more
-        # robust: no theoretical risk of two players coincidentally
-        # sharing a name, no accent/spelling-variant risk between the
-        # two APIs' own text fields.
+        # Cross-referenced via api/identity.py, shared with draft/state.py
+        # -- see that module's docstring for the full rationale (why
+        # `code`, not `id` or name matching).
         draft_bootstrap = draft_client.get_bootstrap_static()
         source_elements = draft_bootstrap["elements"]
         draft_ranks = {e["id"]: e["draft_rank"] for e in draft_bootstrap["elements"]}
-        classic_cost_by_code = {e["code"]: e["now_cost"] for e in bootstrap["elements"]}
-        price_by_id = {
-            e["id"]: classic_cost_by_code[e["code"]]
-            for e in draft_bootstrap["elements"]
-            if e["code"] in classic_cost_by_code
-        }
+        price_by_id = cross_reference_classic_field_by_code(
+            draft_bootstrap["elements"], bootstrap["elements"], "now_cost"
+        )
 
     valuations = []
     for element in source_elements:

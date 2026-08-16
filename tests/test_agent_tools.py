@@ -527,7 +527,7 @@ def test_execute_tool_evaluate_squad_wraps_domain_value_error(monkeypatch):
 def test_execute_tool_get_draft_state_success(monkeypatch):
     captured = {}
 
-    def fake_get_draft_state(league_id, my_entry_id, draft_client, client):
+    def fake_get_draft_state(league_id, my_entry_id, draft_client):
         captured.update(league_id=league_id, my_entry_id=my_entry_id)
         return {"league_id": league_id, "drafted_players": [], "managers": []}
 
@@ -542,7 +542,7 @@ def test_execute_tool_get_draft_state_success(monkeypatch):
 def test_execute_tool_get_draft_state_passes_my_entry_id_through(monkeypatch):
     captured = {}
 
-    def fake_get_draft_state(league_id, my_entry_id, draft_client, client):
+    def fake_get_draft_state(league_id, my_entry_id, draft_client):
         captured.update(league_id=league_id, my_entry_id=my_entry_id)
         return {"league_id": league_id}
 
@@ -600,7 +600,7 @@ def test_execute_tool_get_draft_state_passes_draft_client_through(monkeypatch):
     captured = {}
     sentinel_draft_client = object()
 
-    def fake_get_draft_state(league_id, my_entry_id, draft_client, client):
+    def fake_get_draft_state(league_id, my_entry_id, draft_client):
         captured["draft_client"] = draft_client
         return {}
 

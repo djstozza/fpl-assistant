@@ -513,7 +513,7 @@ def execute_tool(
             if my_entry_id is not None:
                 my_entry_id = _validate_id(my_entry_id, "my_entry_id")
             return draft_state.get_draft_state(
-                league_id, my_entry_id=my_entry_id, draft_client=draft_client, client=client
+                league_id, my_entry_id=my_entry_id, draft_client=draft_client
             )
 
         if name == "get_draft_recommendation":

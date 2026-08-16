@@ -14,23 +14,25 @@ draft_status here is likewise derived from choices (pick count vs the
 full league's SQUAD_SIZE * league_size), not league["draft_status"],
 for the same reason.
 
-Deliberately doesn't call the classic-game FPLClient.get_bootstrap_static()
-for player names/positions via a second Draft-API bootstrap-static fetch:
-uses the already-cached classic bootstrap-static instead.
-
-CORRECTION (was: "verified live that Draft and classic API element IDs
-... are identical for the same player, spot-checked Tarkowski, id 229"):
-that claim is false in general -- confirmed live (2026-08, league 36593)
-a real batch of ~27 recently-transferred players had DIVERGED ids
-between the two APIs (e.g. id 580 was a DEF in Draft's data but a
-different real person, a MID, in Classic's). Tarkowski's id happening to
-match was not evidence of a guarantee. This module's my_roster is built
-by resolving choices' (Draft-sourced) element ids against
-elements_by_id (Classic-sourced) exactly like the bug that was found and
-fixed in draft/valuation.py's get_player_valuations (see that module's
-docstring and ARCHITECTURE.md) -- meaning this module likely has the
-same live bug for any roster containing one of the affected players,
-just not yet fixed here. Flagged, not fixed, in this pass.
+my_roster identity (name/team/position) is sourced from DraftClient's own
+bootstrap-static, not the classic-game FPLClient's -- NOT an arbitrary
+choice: choices' `element` ids are Draft-API-sourced, and confirmed live
+(2026-08, league 36593) that Draft and Classic API element ids can
+genuinely diverge for the same numeric id (a real batch of ~27
+recently-transferred players had the two APIs assign the same id range
+to different real people -- e.g. id 580 was a DEF in Draft's data but a
+different real person, a MID, in Classic's). An earlier version of this
+module used classic's bootstrap-static for identity here (on the
+now-corrected assumption the two APIs' ids always agree, "verified"
+against one spot-checked player, Tarkowski) and had this exact bug --
+see api/identity.py's module docstring for the full story, shared with
+the same fix in draft/valuation.py's get_player_valuations. Team names
+are the one part still safe to resolve from either API's bootstrap-static
+interchangeably -- confirmed live the two APIs' team ids/names are fully
+identical (only 20 teams, far more stable than the ~587 players), so
+Draft's own teams list (already fetched in the same call) is used here
+too, avoiding a second network call rather than because Classic's would
+be wrong.
 
 Scope note: this resolves *drafted_players* and *current_roster* (from
 choices) fully -- everything get_draft_recommendation needs except
@@ -41,7 +43,6 @@ which snake-order slot that entry drew -- seed_position stays a required,
 human-supplied input.
 """
 
-from fpl_assistant.api.client import FPLClient
 from fpl_assistant.api.draft_client import DraftClient
 from fpl_assistant.api.tools import POSITIONS
 from fpl_assistant.draft.constraints import SQUAD_SIZE
@@ -51,7 +52,6 @@ def get_draft_state(
     league_id: int,
     my_entry_id: int | None = None,
     draft_client: DraftClient | None = None,
-    client: FPLClient | None = None,
 ) -> dict:
     """Current state of a Draft league: who's drafted whom so far, ready to
     feed straight into get_draft_recommendation's current_roster/
@@ -66,9 +66,13 @@ def get_draft_state(
 
     Raises ValueError if my_entry_id doesn't match any manager in the
     league.
+
+    No longer takes a `client: FPLClient` param (removed, not just
+    unused-but-kept) -- this module never needed anything from the
+    classic-game API except as an identity source, and that was the bug
+    (see module docstring). There's nothing left for it to do here.
     """
     draft_client = draft_client or DraftClient()
-    client = client or FPLClient()
 
     details = draft_client.get_league_details(league_id)
     league = details["league"]
@@ -85,9 +89,9 @@ def get_draft_state(
         raise ValueError(f"my_entry_id {my_entry_id} is not a manager in league {league_id}")
 
     choices = draft_client.get_choices(league_id)["choices"]
-    bootstrap = client.get_bootstrap_static()
-    elements_by_id = {e["id"]: e for e in bootstrap["elements"]}
-    teams_by_id = {t["id"]: t for t in bootstrap["teams"]}
+    draft_bootstrap = draft_client.get_bootstrap_static()
+    elements_by_id = {e["id"]: e for e in draft_bootstrap["elements"]}
+    teams_by_id = {t["id"]: t for t in draft_bootstrap["teams"]}
 
     drafted_players = [choice["element"] for choice in choices]
 
