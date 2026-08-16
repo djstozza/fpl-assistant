@@ -43,13 +43,14 @@ def element(
     minutes=3000,
     first_name="First",
     second_name=None,
+    code=None,
 ):
     # minutes defaults to a near-full season (above
     # DISRUPTED_SEASON_MINUTES_THRESHOLD) so existing tests don't
     # accidentally trip the price_value_note flag -- tests that actually
     # exercise it pass a low minutes value explicitly.
     #
-    # first_name/second_name default to something derived from `name`
+    # first_name/second_name/code default to something derived from id_
     # rather than being required -- only the draft_client cross-reference
     # path reads them at all (see test_get_player_valuations_draft_client
     # below), so no existing draft_client=None test needs to care.
@@ -58,6 +59,7 @@ def element(
         "web_name": name,
         "first_name": first_name,
         "second_name": second_name if second_name is not None else name,
+        "code": code if code is not None else id_,
         "team": team,
         "element_type": element_type,
         "now_cost": now_cost,
@@ -88,15 +90,21 @@ def draft_element(
     minutes=3000,
     first_name="First",
     second_name=None,
+    code=None,
 ):
     # Draft API's bootstrap-static element shape -- same field names as
     # Classic's for everything except price (now_cost doesn't exist here
-    # at all, confirmed live) and the addition of draft_rank.
+    # at all, confirmed live) and the addition of draft_rank. `code`
+    # defaults to id_ -- callers cross-referencing against a Classic
+    # element for the *same* real person must pass matching `code`
+    # values explicitly (id_ alone is exactly what can legitimately
+    # differ between the two, see the divergence tests below).
     return {
         "id": id_,
         "web_name": name,
         "first_name": first_name,
         "second_name": second_name if second_name is not None else name,
+        "code": code if code is not None else id_,
         "team": team,
         "element_type": element_type,
         "total_points": total_points,
@@ -611,15 +619,15 @@ def test_get_player_valuations_uses_draft_identity_when_ids_diverge():
     # Classic id 580 is "Charles" (MID, Fulham) in this test's classic
     # data -- but Draft id 580 is a different real person, "Araujo" (DEF).
     # The real Araujo exists in classic data too, just at a different id
-    # (579), matched here by (first_name, second_name).
+    # (579). Matched by `code` (445087), not id -- deliberately NOT equal
+    # to either element's own id, so this test can't accidentally pass
+    # via leftover id-based matching.
     classic_elements = [
-        element(579, "Araujo", 1, 2, 55, 0, first_name="Ronald", second_name="Araujo"),
-        element(580, "Charles", 2, 3, 50, 0, first_name="Charles", second_name="Xavier"),
+        element(579, "Araujo", 1, 2, 55, 0, code=445087),
+        element(580, "Charles", 2, 3, 50, 0, code=463210),
     ]
     draft_elements = [
-        draft_element(
-            580, "Araujo", 1, 2, 0, draft_rank=219, first_name="Ronald", second_name="Araujo"
-        ),
+        draft_element(580, "Araujo", 1, 2, 0, draft_rank=219, code=445087),
     ]
     client = make_client(PRE_SEASON_EVENTS, classic_elements)
     draft_client = make_draft_client(draft_elements)
@@ -639,13 +647,11 @@ def test_get_player_valuations_uses_draft_identity_when_ids_diverge():
 
 
 def test_get_player_valuations_draft_client_aligned_ids_unaffected():
-    # The common case: Draft and Classic agree on id 1 -- result should
-    # look exactly like the draft_client=None case, just with draft_rank
-    # populated too.
-    classic_elements = [element(1, "Raya", 1, 1, 60, 162, first_name="David", second_name="Raya")]
-    draft_elements = [
-        draft_element(1, "Raya", 1, 1, 162, draft_rank=59, first_name="David", second_name="Raya")
-    ]
+    # The common case: Draft and Classic agree on both id and code for
+    # id 1 -- result should look exactly like the draft_client=None
+    # case, just with draft_rank populated too.
+    classic_elements = [element(1, "Raya", 1, 1, 60, 162, code=100001)]
+    draft_elements = [draft_element(1, "Raya", 1, 1, 162, draft_rank=59, code=100001)]
     client = make_client(PRE_SEASON_EVENTS, classic_elements)
     draft_client = make_draft_client(draft_elements)
 
@@ -660,13 +666,11 @@ def test_get_player_valuations_draft_client_aligned_ids_unaffected():
 
 def test_get_player_valuations_draft_player_with_no_classic_price_match_is_skipped():
     # A Draft-side player with no cross-referenceable Classic counterpart
-    # at all (by name) can't be priced -- skipped, not guessed at.
-    classic_elements = [element(1, "Raya", 1, 1, 60, 162, first_name="David", second_name="Raya")]
+    # at all (by code) can't be priced -- skipped, not guessed at.
+    classic_elements = [element(1, "Raya", 1, 1, 60, 162, code=100001)]
     draft_elements = [
-        draft_element(1, "Raya", 1, 1, 162, draft_rank=59, first_name="David", second_name="Raya"),
-        draft_element(
-            2, "Nobody", 1, 2, 0, draft_rank=500, first_name="Totally", second_name="Unmatched"
-        ),
+        draft_element(1, "Raya", 1, 1, 162, draft_rank=59, code=100001),
+        draft_element(2, "Nobody", 1, 2, 0, draft_rank=500, code=999999),
     ]
     client = make_client(PRE_SEASON_EVENTS, classic_elements)
     draft_client = make_draft_client(draft_elements)

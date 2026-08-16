@@ -220,20 +220,26 @@ def get_player_valuations(
         # this function needs (status, news, total_points, minutes,
         # clean_sheets, set-piece order fields, draft_rank) in the same
         # shape Classic's does -- only `now_cost` (price) is Classic-only.
-        # That's cross-referenced by (first_name, second_name), not id,
-        # since a name match is far less likely to coincidentally collide
-        # than two independently-assigned sequential integers are to
-        # coincidentally diverge.
+        # That's cross-referenced by `code`, not id -- `code` is a stable
+        # Opta-linked player identifier both APIs carry, distinct from
+        # `id` (each API's own sequential index into its *current*
+        # elements list, which is exactly what silently reassigns when
+        # new players are added -- the root cause of the id divergence
+        # this whole cross-reference exists to work around). An earlier
+        # version of this cross-referenced by (first_name, second_name)
+        # instead -- also correct (verified live it matched all 21 real
+        # divergent cases at the time), but `code` is strictly more
+        # robust: no theoretical risk of two players coincidentally
+        # sharing a name, no accent/spelling-variant risk between the
+        # two APIs' own text fields.
         draft_bootstrap = draft_client.get_bootstrap_static()
         source_elements = draft_bootstrap["elements"]
         draft_ranks = {e["id"]: e["draft_rank"] for e in draft_bootstrap["elements"]}
-        classic_cost_by_name = {
-            (e["first_name"], e["second_name"]): e["now_cost"] for e in bootstrap["elements"]
-        }
+        classic_cost_by_code = {e["code"]: e["now_cost"] for e in bootstrap["elements"]}
         price_by_id = {
-            e["id"]: classic_cost_by_name[(e["first_name"], e["second_name"])]
+            e["id"]: classic_cost_by_code[e["code"]]
             for e in draft_bootstrap["elements"]
-            if (e["first_name"], e["second_name"]) in classic_cost_by_name
+            if e["code"] in classic_cost_by_code
         }
 
     valuations = []
